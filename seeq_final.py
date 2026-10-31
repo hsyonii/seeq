@@ -12,6 +12,9 @@ IMPORTANT: This script sends the same JSON fields and event/message values
 over a WebSocket text frame (ws://<Pi_AP_IP>:5000).
 """
 import argparse
+import csv
+import queue
+from datetime import datetime
 import json
 import math
 import threading
@@ -157,6 +160,7 @@ class SimpleTracker:
     def __init__(self):
         self.tracks = {}
         self.next_id = 1
+        self.last_update = None
 
     def update(self, detections, now, frame_size):
         used_tracks = set()
@@ -165,7 +169,7 @@ class SimpleTracker:
             cx, cy = x + w / 2, y + h / 2
             best_id, best_score = None, -1.
             for tid, old in self.tracks.items():
-                if tid in used_tracks or old['cls_id'] != det['cls_id'] or now - old['time'] > 0.8:
+                if tid in used_tracks or old['cls_id'] != det['cls_id'] or now - old['time'] > 2.5:
                     continue
                 overlap = iou(det['box'], old['box'])
                 dx = (cx - old['center'][0]) / max(1., frame_size[0])
@@ -183,28 +187,133 @@ class SimpleTracker:
                 best_id = self.next_id
                 self.next_id += 1
                 self.tracks[best_id] = {'cls_id': det['cls_id'], 'box': det['box'],
-                                        'center': (cx, cy), 'area': area, 'time': now}
+                                        'center': (cx, cy), 'area': area, 'time': now,
+                                        'history': [(now, math.sqrt(area))]}
             else:
                 old = self.tracks[best_id]
                 dt = now - old['time']
                 if dt > 0:
                     det['motion'] = math.hypot(cx - old['center'][0], cy - old['center'][1])
-                    # Area ratio TTC is only an approximate proximity heuristic.
-                    if area > old['area'] * 1.03 and old['area'] > 0:
-                        rate = (math.sqrt(area) - math.sqrt(old['area'])) / dt
-                        if rate > 0:
-                            det['ttc'] = math.sqrt(area) / rate
+                # Fit apparent size over several frames rather than one noisy box.
+                history = [(t, s) for t, s in old['history'] if now - t <= 3.0]
+                if self.last_update is not None and old['time'] < self.last_update:
+                    history = []  # object was absent in an intervening processed frame
+                history.append((now, math.sqrt(area)))
+                if len(history) >= 2 and now - history[0][0] >= 0.15:
+                    times = [t - now for t, _ in history]
+                    sizes = [s for _, s in history]
+                    mt, ms = sum(times) / len(times), sum(sizes) / len(sizes)
+                    denominator = sum((t - mt) ** 2 for t in times)
+                    rate = (sum((t - mt) * (s - ms) for t, s in zip(times, sizes)) / denominator
+                            if denominator > 1e-9 else 0.0)
+                    if rate > 0 and sizes[-1] > sizes[0] * 1.03 and sizes[-1] > sizes[-2]:
+                        det['ttc'] = math.sqrt(area) / rate
                 self.tracks[best_id] = {'cls_id': det['cls_id'], 'box': det['box'],
-                                        'center': (cx, cy), 'area': area, 'time': now}
+                                        'center': (cx, cy), 'area': area, 'time': now,
+                                        'history': history}
             det['track_id'] = best_id
             used_tracks.add(best_id)
-        self.tracks = {k: v for k, v in self.tracks.items() if now - v['time'] < 1.5}
+        self.tracks = {k: v for k, v in self.tracks.items() if now - v['time'] < 3.0}
+        self.last_update = now
         return detections
 
 
-class AppServer:
-    """WebSocket server on port 5000. The JSON payload remains unchanged."""
+class SignalState:
+    """Time-based confirmation; missing/ambiguous observations never authorize GO."""
     def __init__(self):
+        self.state = 'ONLY'
+        self.candidate = None
+        self.since = 0.0
+        self.last_seen = None
+        self.samples = 0
+
+    def update(self, observed, now):
+        if self.last_seen is not None and now - self.last_seen > 3.0:
+            self.state = 'ONLY'
+            self.candidate = None
+            self.samples = 0
+        if observed != self.candidate or self.samples == 0:
+            self.candidate, self.since = observed, now
+            self.samples = 0
+        self.samples += 1
+        self.last_seen = now
+        # Keep brief missing observations from producing repeated ONLY announcements.
+        # A contradictory colour invalidates the previous colour immediately.
+        if observed is not None and observed != self.state:
+            self.state = 'ONLY'
+        if observed is None:
+            if now - self.since >= 0.5:
+                self.state = 'ONLY'
+        elif self.samples >= 2 and now - self.since >= (0.3 if observed == 'RED' else 0.6):
+            self.state = observed
+        return self.state
+
+    def confirmed(self, observed, now):
+        return (observed is not None and observed == self.state == self.candidate
+                and self.samples >= 2
+                and now - self.since >= (0.3 if observed == 'RED' else 0.6))
+
+
+class EventLogger:
+    """Non-blocking local CSV history; never writes files on the inference thread."""
+    FIELDS = ('time', 'event', 'message', 'ttc', 'timestamp', 'status', 'objects')
+
+    def __init__(self, directory):
+        self.directory = Path(directory).expanduser()
+        self.directory.mkdir(parents=True, exist_ok=True)
+        self.pending = queue.Queue(maxsize=256)
+        self.dropped = 0
+        self.thread = threading.Thread(target=self._write_loop, daemon=True)
+        self.thread.start()
+        print(f'[LOG] 경고 기록 폴더: {self.directory.resolve()}')
+
+    def record(self, data, status, objects=''):
+        record = {
+            'time': datetime.now().astimezone().isoformat(timespec='seconds'),
+            'event': data['event'], 'message': data['message'],
+            'ttc': data['ttc'], 'timestamp': data['timestamp'],
+            'status': status, 'objects': objects,
+        }
+        try:
+            self.pending.put_nowait(record)
+        except queue.Full:
+            self.dropped += 1
+            if self.dropped % 100 == 1:
+                print(f'[LOG WARNING] 기록 대기열 가득 참: {self.dropped}건 누락')
+
+    def _write_loop(self):
+        while True:
+            item = self.pending.get()
+            if item is None:
+                self.pending.task_done()
+                return
+            try:
+                filename = self.directory / (item['time'][:10] + '.csv')
+                is_new = not filename.exists() or filename.stat().st_size == 0
+                with filename.open('a', newline='', encoding='utf-8-sig') as f:
+                    writer = csv.DictWriter(f, fieldnames=self.FIELDS)
+                    if is_new:
+                        writer.writeheader()
+                    writer.writerow(item)
+            except OSError as exc:
+                print(f'[LOG ERROR] 저장 실패: {exc}')
+            finally:
+                self.pending.task_done()
+
+    def close(self):
+        # Allow the writer to drain before exiting; do not block indefinitely.
+        self.thread.join(timeout=0.1) if self.pending.empty() else None
+        try:
+            self.pending.put(None, timeout=1)
+        except queue.Full:
+            print('[LOG WARNING] 종료 중 기록 대기열이 가득 찼습니다.')
+            return
+        self.thread.join(timeout=5)
+
+
+class AppServer:
+    """WebSocket port 5000; asynchronous sending to avoid blocking model inference."""
+    def __init__(self, logger):
         try:
             from websockets.sync.server import serve
         except ImportError as exc:
@@ -212,15 +321,28 @@ class AppServer:
                 'WebSocket 서버 라이브러리가 없습니다. 해당 가상환경에서 '
                 'python -m pip install "websockets>=12,<17" 를 실행하세요.'
             ) from exc
+        self.logger = logger
         self._lock = threading.Lock()
         self._client = None
         self._connection_generation = 0
         self._polled_generation = 0
         self.connected_new = False
-        self.server = serve(self._handle_client, HOST, PORT, ping_interval=20, ping_timeout=20)
+        self.pending = queue.Queue(maxsize=12)
+        self.urgent_pending = queue.Queue(maxsize=4)
+        self._queued_alerts = set()
+        self._last_sent_alert = {}
+        self._last_urgent_at = -1e9
+        self._scene_version = 0
+        self._camera_generation = 0
+        self._scene = None
+        self._stopping = threading.Event()
+        self.server = serve(self._handle_client, HOST, PORT,
+                            ping_interval=5, ping_timeout=5, close_timeout=2)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.sender_thread = threading.Thread(target=self._send_loop, daemon=True)
         self.thread.start()
-        print(f'[SERVER] WebSocket 연결 대기: ws://{HOST}:{PORT} (AP 접속 시 Pi IP 사용)')
+        self.sender_thread.start()
+        print(f'[SERVER] WebSocket 연결 대기: ws://{HOST}:{PORT} (Pi AP IP로 접속)')
 
     def _handle_client(self, client):
         with self._lock:
@@ -232,9 +354,8 @@ class AppServer:
                 previous.close(code=1000, reason='Replaced by new connection')
             except Exception:
                 pass
-        print(f'[SERVER] WebSocket 앱 연결됨: {client.remote_address}')
+        print(f'[SERVER] 앱 연결됨: {client.remote_address}')
         try:
-            # Read loop detects client disconnects; no app messages required.
             for _ in client:
                 pass
         except Exception as exc:
@@ -243,7 +364,7 @@ class AppServer:
             with self._lock:
                 if self._client is client:
                     self._client = None
-            print('[SERVER] WebSocket 앱 연결 해제')
+            print('[SERVER] 앱 연결 해제')
 
     def poll(self):
         with self._lock:
@@ -251,33 +372,118 @@ class AppServer:
         self.connected_new = generation != self._polled_generation
         self._polled_generation = generation
 
-    def send_signal_to_app(self, event_type, message, ttc=None):
-        """Keep original event, message, ttc and timestamp values; use WS text."""
+    def update_scene(self, state, danger, obstacle, go_allowed):
+        """Invalidate queued speech whenever the observed scene changes."""
+        scene = (state, bool(danger), bool(obstacle), bool(go_allowed))
+        with self._lock:
+            if scene != self._scene:
+                self._scene = scene
+                self._scene_version += 1
+
+    def was_sent(self, event, message, since):
+        with self._lock:
+            return self._last_sent_alert.get((event, message), -1e9) >= since
+
+    def invalidate_camera(self):
+        """Invalidate all queued events, including urgent ones, on capture failure."""
+        with self._lock:
+            self._camera_generation += 1
+            self._scene_version += 1
+            self._scene = None
+            self._last_sent_alert.clear()
+            self._last_urgent_at = -1e9
+
+    def send_signal_to_app(self, event_type, message, ttc=None, objects=''):
+        """Queue exact legacy JSON fields; True means queued, not phone-received."""
         data = {
             'event': event_type,
             'message': message,
-            'ttc': round(ttc, 1) if ttc else None,
+            'ttc': round(ttc, 1) if ttc is not None else None,
             'timestamp': time.time()
         }
         with self._lock:
             client = self._client
+            generation = self._connection_generation
         if client is None:
+            self.logger.record(data, 'DISCONNECTED', objects)
             return False
+        now = time.monotonic()
+        key = (event_type, message)
+        # Preserve original payload, but avoid piling up repeated speech prompts.
+        intervals = {'LEVEL1': 1.5, 'LEVEL2': 3.0, 'CROSSWALK': 2.0, 'GO': 3.0}
+        with self._lock:
+            if key in self._queued_alerts or now - self._last_sent_alert.get(key, -1e9) < intervals.get(event_type, 2.0):
+                return False
+            # A recent urgent warning takes precedence over non-urgent speech.
+            if event_type != 'LEVEL1' and (now - self._last_urgent_at < 2.0 or
+                                           any(k[0] == 'LEVEL1' for k in self._queued_alerts)):
+                return False
+            self._queued_alerts.add(key)
+        with self._lock:
+            version = self._scene_version
+            camera_generation = self._camera_generation
+        task = (client, generation, data, objects, now, version, camera_generation)
         try:
-            client.send(json.dumps(data, ensure_ascii=True))
+            (self.urgent_pending if event_type == 'LEVEL1' else self.pending).put_nowait(task)
             return True
-        except Exception as exc:
-            print(f'[COMM ERROR] WebSocket 송신 실패: {exc}')
+        except queue.Full:
             with self._lock:
-                if self._client is client:
-                    self._client = None
-            try:
-                client.close()
-            except Exception:
-                pass
+                self._queued_alerts.discard(key)
+            self.logger.record(data, 'QUEUE_FULL', objects)
+            print('[COMM WARNING] 경고 전송 대기열 가득 참 (지연 방지 위해 폐기)')
             return False
 
+    def _send_loop(self):
+        while not self._stopping.is_set():
+            try:
+                task_queue = self.urgent_pending
+                try:
+                    task = task_queue.get_nowait()
+                except queue.Empty:
+                    task_queue = self.pending
+                    task = task_queue.get(timeout=0.1)
+                client, generation, data, objects, queued_at, version, camera_generation = task
+            except queue.Empty:
+                continue
+            try:
+                with self._lock:
+                    current = self._client is client and self._connection_generation == generation
+                    current = current and camera_generation == self._camera_generation
+                    # Scene changes invalidate ordinary prompts, but not urgent warnings
+                    # from an otherwise live connection (they expire by age).
+                    if data['event'] != 'LEVEL1':
+                        current = current and version == self._scene_version
+                    if data['event'] != 'LEVEL1' and (time.monotonic() - self._last_urgent_at < 2.0 or
+                                                      not self.urgent_pending.empty()):
+                        current = False
+                # Don't deliver old warnings after a disconnect/reconnect.
+                if not current or time.monotonic() - queued_at > 1.5:
+                    self.logger.record(data, 'STALE_DROPPED', objects)
+                    continue
+                client.send(json.dumps(data, ensure_ascii=True))
+                with self._lock:
+                    sent_at = time.monotonic()
+                    self._last_sent_alert[(data['event'], data['message'])] = sent_at
+                    if data['event'] == 'LEVEL1':
+                        self._last_urgent_at = sent_at
+                self.logger.record(data, 'SENT', objects)
+            except Exception as exc:
+                self.logger.record(data, 'SEND_FAILED', objects)
+                print(f'[COMM ERROR] WebSocket 송신 실패: {exc}')
+                with self._lock:
+                    if self._client is client:
+                        self._client = None
+                try:
+                    client.close()
+                except Exception:
+                    pass
+            finally:
+                with self._lock:
+                    self._queued_alerts.discard((data['event'], data['message']))
+                task_queue.task_done()
+
     def close(self):
+        self._stopping.set()
         with self._lock:
             client = self._client
             self._client = None
@@ -288,40 +494,82 @@ class AppServer:
                 pass
         self.server.shutdown()
         self.thread.join(timeout=3)
-
+        self.sender_thread.join(timeout=3)
 
 class PiCameraSource:
-    """CSI camera through libcamera/Picamera2; return OpenCV-compatible BGR frames."""
+    """Capture continuously and use only the freshest frame for inference.
+
+    A one-frame mailbox avoids applying expensive YOLO inference to old video.
+    It cannot fix a physically disconnected or timed-out CSI camera.
+    """
     def __init__(self):
         try:
             from picamera2 import Picamera2
         except ImportError as exc:
-            raise RuntimeError(
-                'Picamera2가 없습니다. Raspberry Pi OS에서 python3-picamera2를 설치하고 '
-                '해당 패키지가 보이는 Python 환경을 사용하세요.'
-            ) from exc
+            raise RuntimeError('Picamera2가 없습니다. python3-picamera2 설치를 확인하세요.') from exc
         self.camera = Picamera2()
-        # RGB888 Picamera2 images are arranged for OpenCV BGR consumption.
         config = self.camera.create_video_configuration(
             main={'size': (640, 480), 'format': 'RGB888'},
             buffer_count=3,
             queue=False,
         )
         self.camera.configure(config)
+        self._lock = threading.Condition()
+        self._stop = threading.Event()
+        self._frame = None
+        self._frame_at = 0.0
+        self._seq = 0
+        self._last_read_seq = 0
+        self._error = None
         self.camera.start()
-        print('[CAMERA] Picamera2 CSI 카메라 시작 (640x480)')
+        self._thread = threading.Thread(target=self._capture_loop, daemon=True)
+        self._thread.start()
+        print('[CAMERA] 최신 프레임 전용 Picamera2 파이프라인 시작 (640x480)')
+
+    def _capture_loop(self):
+        while not self._stop.is_set():
+            try:
+                frame = self.camera.capture_array('main')
+            except Exception as exc:
+                if not self._stop.is_set():
+                    self._error = exc
+                    print(f'[CAMERA ERROR] 카메라 프레임 수신 실패: {exc}')
+                with self._lock:
+                    self._lock.notify_all()
+                return
+            with self._lock:
+                self._frame = frame  # overwritten rather than queued
+                self._frame_at = time.monotonic()
+                self._seq += 1
+                self._lock.notify_all()
 
     def read(self):
-        try:
-            frame = self.camera.capture_array('main')
-            return True, frame
-        except Exception as exc:
-            print(f'[CAMERA ERROR] 프레임 수신 실패: {exc}')
-            return False, None
+        deadline = time.monotonic() + 3.0
+        with self._lock:
+            while self._seq == self._last_read_seq and self._error is None and not self._stop.is_set():
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    print('[CAMERA ERROR] 새 프레임을 3초간 받지 못했습니다.')
+                    return False, None
+                self._lock.wait(timeout=remaining)
+            if self._error is not None or self._stop.is_set():
+                return False, None
+            self._last_read_seq = self._seq
+            if time.monotonic() - self._frame_at > 1.0:
+                print('[CAMERA WARNING] 지나치게 오래된 프레임 폐기')
+                return False, None
+            # Consumer owns this snapshot; avoid unexpected overwrite.
+            return True, self._frame.copy()
 
     def release(self):
-        self.camera.stop()
-        self.camera.close()
+        self._stop.set()
+        with self._lock:
+            self._lock.notify_all()
+        try:
+            self.camera.stop()
+        finally:
+            self._thread.join(timeout=2)
+            self.camera.close()
 
 
 def open_camera(backend, camera_index):
@@ -350,6 +598,8 @@ def main():
     parser.add_argument('--display', action='store_true')
     parser.add_argument('--backend', choices=['auto', 'picamera2', 'opencv'], default='auto')
     parser.add_argument('--threads', type=int, default=2)
+    parser.add_argument('--log-dir', default='warning_history', help='CSV 경고 이력 폴더')
+    parser.add_argument('--stats-interval', type=float, default=10.0, help='속도 통계 출력 주기(초)')
     args = parser.parse_args()
     if args.threads < 1:
         parser.error('--threads must be at least 1')
@@ -380,14 +630,21 @@ def main():
     cv2.setUseOptimized(True)
     cap = open_camera(args.backend, args.camera)
     server = None
+    logger = EventLogger(args.log_dir)
+    stats_start = time.monotonic()
+    stats_frames = 0
+    stats_inference = 0.0
     tracker = SimpleTracker()
     last_level1_send = last_level2_send = 0.
     last_crosswalk_state = None
     crosswalk_missing_since = None
     crosswalk_waiting = False
-    red_streak = green_streak = 0
+    signal = SignalState()
+    state_since = time.monotonic()
+    go_since = None
+    camera_restarts = 0
     try:
-        server = AppServer()
+        server = AppServer(logger)
         print('[SYSTEM] TFLite 실시간 감지 시작 (Ctrl+C 종료)')
         while True:
             server.poll()
@@ -395,38 +652,85 @@ def main():
                 # A new subscriber should get the current state, not stale cooldowns.
                 last_level1_send = last_level2_send = 0.
                 last_crosswalk_state = None
+                state_since = time.monotonic()
+                go_since = None
+            capture_start = time.monotonic()
             ret, frame = cap.read()
+            capture_seconds = time.monotonic() - capture_start
+            if capture_seconds > 1.0:
+                print(f'[LATENCY] 카메라 프레임 대기 {capture_seconds:.2f}초')
             if not ret:
-                print('[ERROR] 카메라 프레임을 읽을 수 없습니다.')
-                break
+                server.invalidate_camera()
+                if camera_restarts >= 1:
+                    print('[ERROR] 카메라 재시작 후에도 영상 수신 실패. 안전을 위해 탐지 중지.')
+                    break
+                camera_restarts += 1
+                print('[CAMERA] 영상 수신 실패. 카메라 재시작을 1회 시도합니다.')
+                try:
+                    cap.release()
+                    time.sleep(0.5)
+                    cap = open_camera(args.backend, args.camera)
+                    tracker = SimpleTracker()  # 이전 카메라의 추적 이력 폐기
+                    signal = SignalState()
+                    crosswalk_waiting = False
+                    last_crosswalk_state = None
+                    state_since = time.monotonic()
+                    crosswalk_missing_since = None
+                    last_level1_send = last_level2_send = 0.
+                    go_since = None
+                    continue
+                except Exception as exc:
+                    print(f'[CAMERA ERROR] 카메라 재시작 실패: {exc}')
+                    break
             height, width = frame.shape[:2]
             input_array, ratio, pad_x, pad_y = preprocess(frame, (input_h, input_w))
             interpreter.set_tensor(input_info['index'], quantize(input_array, input_info))
+            inference_start = time.monotonic()
             interpreter.invoke()
+            inference_seconds = time.monotonic() - inference_start
+            stats_frames += 1
+            stats_inference += inference_seconds
+            if inference_seconds > 1.0:
+                print(f'[LATENCY] 추론 {inference_seconds:.2f}초 (CPU 성능 확인 필요)')
             output = dequantize(interpreter.get_tensor(output_info['index']), output_info)
             detections = decode_output(output, len(names), input_w, input_h,
                                        width, height, ratio, pad_x, pad_y)
             now = time.monotonic()
+            if args.stats_interval > 0 and now - stats_start >= args.stats_interval:
+                elapsed = now - stats_start
+                print(f'[PERF] 처리 FPS {stats_frames / elapsed:.2f}, 평균 추론 '
+                      f'{stats_inference / max(1, stats_frames):.2f}초, '
+                      f'WS 전송대기 {server.pending.qsize()}건, 기록대기 {logger.pending.qsize()}건')
+                stats_start = now
+                stats_frames = 0
+                stats_inference = 0.0
             detections = tracker.update(detections, now, (width, height))
             lane_x1, lane_x2 = width * .30, width * .70
             lane_y1 = height * .35
             danger_objects, static_objects = [], []
             crosswalk_detected = red_light_detected = green_light_detected = False
+            crosswalks = [d for d in detections if names[d['cls_id']] == 'crosswalk'
+                          and sum(d['box'][1::2]) > height * .90
+                          and d['box'][0] < lane_x2 and d['box'][0] + d['box'][2] > lane_x1]
+            # Geometric filtering is conservative; it cannot identify pedestrian signals.
+            lights = []
+            if len(crosswalks) == 1:
+                wx, wy, ww, wh = crosswalks[0]['box']
+                lights = [d for d in detections if names[d['cls_id']] in ('red_light', 'green_light')
+                          and max(0, wx - width * .1) < d['box'][0] + d['box'][2] / 2 < min(width, wx + ww + width * .1)
+                          and d['box'][1] + d['box'][3] < wy + wh / 2]
+            crosswalk_detected = bool(crosswalks)
+            red_light_detected = any(names[d['cls_id']] == 'red_light' for d in lights)
+            green_light_detected = len(lights) == 1 and names[lights[0]['cls_id']] == 'green_light'
             for det in detections:
                 x, y, w, h = det['box']
                 x2, y2 = x + w, y + h
                 cx, cy = x + w / 2, y + h / 2
                 label = names[det['cls_id']]
-                if label == 'crosswalk' and y2 > height * .90:
-                    crosswalk_detected = True
-                elif label == 'red_light':
-                    red_light_detected = True
-                elif label == 'green_light':
-                    green_light_detected = True
-                inside_lane = lane_x1 < cx < lane_x2 and lane_y1 < cy < height
+                inside_lane = x < lane_x2 and x2 > lane_x1 and y2 > lane_y1
                 if inside_lane:
                     if label in LEVEL1_CLASS:
-                        if det['ttc'] is not None and 0 < det['ttc'] < 4 and det['motion'] is not None and det['motion'] > 5:
+                        if det['ttc'] is not None and 0 < det['ttc'] < 4:
                             danger_objects.append(det)
                         elif y2 > height * .85:
                             static_objects.append(det)
@@ -438,11 +742,15 @@ def main():
                                 cv2.FONT_HERSHEY_SIMPLEX, .5, (0, 255, 0), 1)
 
             # All detection states are evaluated independently; only transmission is prioritized.
-            red_streak = min(red_streak + 1, 10) if crosswalk_detected and red_light_detected else 0
-            green_streak = min(green_streak + 1, 10) if crosswalk_detected and green_light_detected and not red_light_detected else 0
+            observed = 'RED' if red_light_detected else ('GREEN' if green_light_detected else None)
+            previous_state = signal.state
+            state = signal.update(observed if crosswalk_detected else None, now)
+            if state != previous_state:
+                state_since = now
+                last_crosswalk_state = None
             if crosswalk_detected:
                 crosswalk_missing_since = None
-                if red_streak >= 2:
+                if state == 'RED' and observed == 'RED':
                     crosswalk_waiting = True
             else:
                 if crosswalk_missing_since is None:
@@ -450,33 +758,50 @@ def main():
                 if now - crosswalk_missing_since > 1.5:
                     last_crosswalk_state = None
                     crosswalk_waiting = False
-                    red_streak = green_streak = 0
+                    signal = SignalState()
+                    state = 'ONLY'
+
+            # Retained display state must never turn a fresh/ambiguous sample into GO.
+            green_confirmed = observed == 'GREEN' and signal.confirmed(observed, now)
+            go_allowed = (crosswalk_waiting and green_confirmed
+                          and crosswalk_detected and not danger_objects and not static_objects)
+            server.update_scene((state, observed) if crosswalk_detected else None, danger_objects, static_objects,
+                                go_allowed)
+            if go_allowed:
+                if go_since is None:
+                    go_since = now
+            else:
+                go_since = None
 
             min_ttc = min((x['ttc'] for x in danger_objects), default=None)
             sent_priority = False
             if min_ttc is not None and now - last_level1_send >= .5:
-                if server.send_signal_to_app('LEVEL1', '전방 위험물 접근중! 즉시 정지하세요.', min_ttc):
+                if server.send_signal_to_app('LEVEL1', '전방 위험물 접근중! 즉시 정지하세요.', min_ttc, ','.join(sorted({names[x['cls_id']] for x in danger_objects}))):
                     last_level1_send = now
                 sent_priority = True
             elif static_objects and now - last_level2_send >= 2.0:
-                if server.send_signal_to_app('LEVEL2', '전방에 장애물이 있습니다.'):
+                if server.send_signal_to_app('LEVEL2', '전방에 장애물이 있습니다.', objects=','.join(sorted({names[x['cls_id']] for x in static_objects}))):
                     last_level2_send = now
                 sent_priority = True
 
             if crosswalk_detected:
-                state = 'RED' if red_streak >= 2 else ('GREEN' if green_streak >= 2 else 'ONLY')
-                if state != last_crosswalk_state and not sent_priority:
+                if (state != last_crosswalk_state and not sent_priority
+                        and (state == 'ONLY' or signal.confirmed(observed, now))):
                     messages = {'ONLY': '전방에 횡단보도입니다.',
                                 'RED': '전방에 횡단보도. 빨간불입니다.',
                                 'GREEN': '전방에 횡단보도. 초록불입니다.'}
-                    if server.send_signal_to_app('CROSSWALK', messages[state]):
+                    if server.was_sent('CROSSWALK', messages[state], state_since):
                         last_crosswalk_state = state
+                    else:
+                        server.send_signal_to_app('CROSSWALK', messages[state], objects='crosswalk,' + state.lower())
 
             # Never issue GO merely because a red signal disappeared.
             # This is an observed-signal notification, NOT a guarantee of crossing safety.
-            if crosswalk_waiting and green_streak >= 3 and crosswalk_detected and not red_light_detected and not danger_objects and not static_objects:
-                if server.send_signal_to_app('GO', '초록불입니다. 주변안전을 확인하세요.'):
+            if go_allowed:
+                if server.was_sent('GO', '초록불입니다. 주변안전을 확인하세요.', go_since):
                     crosswalk_waiting = False
+                else:
+                    server.send_signal_to_app('GO', '초록불입니다. 주변안전을 확인하세요.', objects='crosswalk,green_light')
 
             if args.display:
                 cv2.rectangle(frame, (int(lane_x1), int(lane_y1)), (int(lane_x2), height - 1), (255, 200, 0), 1)
@@ -486,9 +811,13 @@ def main():
     except KeyboardInterrupt:
         print('\n[SYSTEM] 종료 요청')
     finally:
-        cap.release()
+        try:
+            cap.release()
+        except Exception as exc:
+            print(f'[CAMERA WARNING] 종료 중 카메라 해제 오류: {exc}')
         if server is not None:
             server.close()
+        logger.close()
         if args.display:
             cv2.destroyAllWindows()
 
