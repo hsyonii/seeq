@@ -1,0 +1,17 @@
+bench
+bicycle
+bollard
+braille_block
+car
+crosswalk
+green_light
+hydrant
+motocycle
+obstacle
+person
+pole
+red_light
+scooter
+stair
+traffic_cone
+tree

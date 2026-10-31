@@ -26,7 +26,7 @@ PORT = 5000
 CONF_THRESHOLD = 0.5
 NMS_THRESHOLD = 0.4
 LEVEL1_CLASS = {'car', 'scooter', 'bicycle', 'motocycle', 'motorcycle', 'person'}
-LEVEL2_CLASS = {'bollard', 'pole', 'traffic_cone', 'obstacle', 'bench', 'hydrant', 'stair', 'tree', 'braille_block'}
+LEVEL2_CLASS = {'bollard', 'pole', 'traffic_cone', 'obstacle', 'bench', 'hydrant', 'stair', 'tree'}
 
 
 def make_interpreter(path, threads=2):
@@ -475,7 +475,7 @@ def main():
             # Never issue GO merely because a red signal disappeared.
             # This is an observed-signal notification, NOT a guarantee of crossing safety.
             if crosswalk_waiting and green_streak >= 3 and crosswalk_detected and not red_light_detected and not danger_objects and not static_objects:
-                if server.send_signal_to_app('GO', '안전이 확보되었습니다. 출발하세요.'):
+                if server.send_signal_to_app('GO', '초록불입니다. 주변안전을 확인하세요.'):
                     crosswalk_waiting = False
 
             if args.display:
