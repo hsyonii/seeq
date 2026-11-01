@@ -358,6 +358,7 @@ class EventLogger:
 class AppServer:
     """WebSocket port 5000; asynchronous sending to avoid blocking model inference."""
     def __init__(self, logger):
+        import inspect
         try:
             from websockets.sync.server import serve
         except ImportError as exc:
@@ -380,8 +381,17 @@ class AppServer:
         self._camera_generation = 0
         self._scene = None
         self._stopping = threading.Event()
-        self.server = serve(self._handle_client, HOST, PORT,
-                            ping_interval=5, ping_timeout=5, close_timeout=2)
+        # Older sync servers (including 12.x) don't accept keepalive keywords.
+        options = {'close_timeout': 2}
+        supported = inspect.signature(serve).parameters
+        if 'ping_interval' in supported and 'ping_timeout' in supported:
+            options.update(ping_interval=5, ping_timeout=5)
+        try:
+            self.server = serve(self._handle_client, HOST, PORT, **options)
+        except Exception as exc:
+            raise RuntimeError(
+                f'WebSocket 서버 시작 실패 ({HOST}:{PORT}): {exc}'
+            ) from exc
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.sender_thread = threading.Thread(target=self._send_loop, daemon=True)
         self.thread.start()
@@ -504,6 +514,14 @@ class AppServer:
                 if not current or time.monotonic() - queued_at > 1.5:
                     self.logger.record(data, 'STALE_DROPPED', objects)
                     continue
+                diagnostic_now = time.time()
+                print(
+                    f"[WS TIME] event={data['event']} "
+                    f"timestamp={data['timestamp']:.3f} "
+                    f"now={diagnostic_now:.3f} "
+                    f"age={diagnostic_now - data['timestamp']:.3f}s",
+                    flush=True,
+                )
                 client.send(json.dumps(data, ensure_ascii=True))
                 with self._lock:
                     sent_at = time.monotonic()
