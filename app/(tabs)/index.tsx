@@ -1,18 +1,20 @@
 import { Ionicons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import * as Location from 'expo-location';
-import * as Notifications from 'expo-notifications';
-import { Magnetometer } from 'expo-sensors';
-import * as ExpoSpeech from 'expo-speech';
+import * as Location from '@/lib/platform/location';
+import * as Notifications from '@/lib/platform/notifications';
+import { Magnetometer } from '@/lib/platform/sensors';
 //import { ExpoSpeechRecognitionModule, useSpeechRecognitionEvent } from "expo-speech-recognition";
 import { HazardConnectionScreen } from '@/components/hazard-connection-screen';
+import { SpokenButton as TouchableOpacity } from '@/components/spoken-button';
 import { useHazardAlerts } from '@/hooks/use-hazard-alerts';
+import { AppAlert as Alert } from '@/lib/app-alert';
+import { AppSpeech as Speech } from '@/lib/app-speech';
 import { HAZARD_LABEL } from '@/lib/hazard-protocol';
 import { isHazardAudioActive } from '@/lib/speech-priority';
-import { getApps, initializeApp } from 'firebase/app';
+import { createSeeqBackend } from '@/lib/backend';
 import {
   createUserWithEmailAndPassword,
-  getAuth,
+
   onAuthStateChanged,
   sendEmailVerification,
   sendPasswordResetEmail,
@@ -20,12 +22,10 @@ import {
   signOut,
   updateProfile,
 } from 'firebase/auth';
-import { get, getDatabase, onValue, ref, remove, set, update } from 'firebase/database';
+import { get, onValue, ref, remove, set, update } from 'firebase/database';
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  AccessibilityInfo,
   ActivityIndicator,
-  Alert,
   FlatList,
   Keyboard,
   KeyboardAvoidingView,
@@ -35,12 +35,13 @@ import {
   StyleSheet,
   Text,
   TextInput,
-  TouchableOpacity,
   TouchableWithoutFeedback,
-  Vibration,
   View
 } from 'react-native';
-import MapView, { Marker, Polyline } from 'react-native-maps';
+import MapView, { Marker, Polyline } from '@/components/maps/seeq-map';
+import { Vibration } from '@/lib/platform/vibration';
+import { WebExperienceBar, WebLocationGate } from '@/components/web-experience';
+import { WEB_DEMO_ORIGIN } from '@/lib/web-demo-location';
 
 
 Notifications.setNotificationHandler({
@@ -62,9 +63,12 @@ const firebaseConfig = {
   databaseURL: "https://seeq-a3251-default-rtdb.asia-southeast1.firebasedatabase.app/"
 };
 
-const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApps()[0];
-const auth = getAuth(app);
-const db = getDatabase(app);
+const { auth, db, backendError } = createSeeqBackend(firebaseConfig);
+const storageNamespace = Platform.OS === 'web' ? `exhibition:${db.app.options.projectId}:` : '';
+const requireBackend = () => {
+  if (backendError) { Alert.alert("전시용 서버 설정 필요", backendError); return false; }
+  return true;
+};
 const TMAP_APP_KEY = 'B4kEbjLGj99bPxMpMdfst5ZeOUsoIHLn6EtiN7mC';
 
 const MOVE_RECORD_DISTANCE_METERS = 5;
@@ -104,32 +108,6 @@ const requestTmap = async (url: string, options: RequestInit) => {
   } finally {
     clearTimeout(timer);
   }
-};
-
-// VoiceOver/TalkBack이 켜진 상태에서는 expo-speech로 같은 문구를 한 번 더
-// 재생하지 않는다. 접근성 시스템에 안내를 맡겨 중복 음성을 막는다.
-let isScreenReaderEnabled = false;
-
-const Speech = {
-  ...ExpoSpeech,
-  stop: () => {
-    if (isHazardAudioActive()) return;
-    if (!isScreenReaderEnabled) {
-      return ExpoSpeech.stop();
-    }
-  },
-  speak: (
-    message: string,
-    options?: Parameters<typeof ExpoSpeech.speak>[1]
-  ) => {
-    if (isHazardAudioActive()) return;
-    if (isScreenReaderEnabled) {
-      AccessibilityInfo.announceForAccessibility(message);
-      return;
-    }
-
-    ExpoSpeech.speak(message, options);
-  },
 };
 
 // ============================================================
@@ -270,6 +248,8 @@ emergencySubText: {
 // 2. 길찾기 화면 Props
 // ============================================================
 type RouteViewProps = {
+  onEnableWebDemo: () => void;
+  onRetryWebLocation: () => void;
   isRecognitionOn: boolean;
   setIsRecognitionOn: (enabled: boolean) => void;
   recognitionStatus: string;
@@ -346,6 +326,8 @@ const getDistanceFromLatLonInMeters = (
 // 3. 길찾기 화면: 검색 / 즐겨찾기 / 경로 지도 / 최근 기록
 // ============================================================
 function RouteView({
+  onEnableWebDemo,
+  onRetryWebLocation,
   isRecognitionOn,
   setIsRecognitionOn,
   recognitionStatus,
@@ -419,6 +401,10 @@ setDestinationCoords,
   setGuideDistance(Math.round(distance));
 }, [myLocation, guidePoints, currentGuideIndex]);
 
+  if (!displayCoords && Platform.OS === 'web') {
+    return <WebLocationGate onDemo={onEnableWebDemo} onRetry={onRetryWebLocation} onMenu={() => setCurrentScreen('home')} />;
+  }
+
   if (!displayCoords) {
     return (
       <View style={[styles.container, { justifyContent: 'center', alignItems: 'center', padding: 28 }]}>
@@ -430,6 +416,7 @@ setDestinationCoords,
           지도를 표시하려면 위치 정보가 필요합니다. 휴대폰 설정에서 위치 서비스와 Expo Go의 위치 접근 권한을 확인해 주세요.
         </Text>
         <TouchableOpacity
+                  speechLabel={"더보기"}
           accessibilityRole="button"
           onPress={() => setCurrentScreen('home')}
           style={{ backgroundColor: themeColor, padding: 18, borderRadius: 14, marginTop: 24 }}
@@ -735,6 +722,7 @@ setTimeout(() => {
                 }}
               >
                 <TouchableOpacity
+                  speechLabel={"뒤로가기"}
                   onPress={() => {
                     setIsSearchMode(false);
                     setSearchResults([]);
@@ -779,6 +767,7 @@ setTimeout(() => {
 
                   {/* 🎤 음성 검색 */}
                   <TouchableOpacity
+                  speechLabel={"음성 검색"}
                     onPress={startVoiceRecognition}
                     style={{ marginRight: 10 }}
                   >
@@ -791,6 +780,7 @@ setTimeout(() => {
 
                   {/* ❌ 검색어 삭제 */}
                   <TouchableOpacity
+                  speechLabel={"검색어 지우기"}
                     onPress={() => {
                       setDestination('');
                       setSearchResults([]);
@@ -825,6 +815,7 @@ setTimeout(() => {
 
                       {favorites.slice(0, 5).map((place, index) => (
                         <TouchableOpacity
+                  speechLabel={place.name}
                           key={index}
                           onPress={() => startRouteToPlace(place)}
                           style={{
@@ -859,7 +850,7 @@ setTimeout(() => {
                       <Text style={{ color: '#888', textAlign: 'center', paddingVertical: 12 }}>
                         더 불러오는 중...
                       </Text>
-                    ) : null
+                    ) : undefined
                   }
                   renderItem={({ item: place, index }) => {
                     const isFavorite = favorites.some(
@@ -881,6 +872,7 @@ setTimeout(() => {
                       >
                         {/* 왼쪽: 즐겨찾기 */}
                         <TouchableOpacity
+                  speechLabel={isFavorite ? '즐겨찾기 해제' : '즐겨찾기 추가'}
                           onPress={() => {
                             if (isFavorite) {
                               setFavorites(prev =>
@@ -894,11 +886,11 @@ setTimeout(() => {
                                 )
                               );
                               Speech.stop();
-                              Speech.speak('즐겨찾기에서 제거되었습니다', { language: 'ko-KR' });
+                              Speech.speak('즐겨찾기 해제', { language: 'ko-KR' });
                             } else {
                               setFavorites(prev => [place, ...prev]);
                               Speech.stop();
-                              Speech.speak('즐겨찾기에 추가되었습니다', { language: 'ko-KR' });
+                              Speech.speak('즐겨찾기 추가', { language: 'ko-KR' });
                             }
                           }}
                           style={{
@@ -920,6 +912,7 @@ setTimeout(() => {
 
                         {/* 가운데: 누르면 음성 읽기 */}
                         <TouchableOpacity
+                  speechLabel={place.name}
                           style={{ flex: 1, paddingRight: 12 }}
                           onPress={() => {
                             Speech.stop();
@@ -951,6 +944,7 @@ setTimeout(() => {
 
                         {/* 오른쪽: 길찾기만 */}
                         <TouchableOpacity
+                  speechLabel={'길찾기'}
                           style={{
                             backgroundColor: '#D2FF00',
                             borderRadius: 12,
@@ -1150,6 +1144,7 @@ setTimeout(() => {
                 }}
               >
                 <TouchableOpacity
+                  speechLabel={"길안내 다시 듣기"}
                   accessible={true}
                   accessibilityRole="button"
                   accessibilityLabel="길안내 다시 듣기"
@@ -1180,10 +1175,16 @@ setTimeout(() => {
 
       
                 <TouchableOpacity
+                  speechLabel={"현재 방향"}
   accessible={true}
   accessibilityRole="button"
   accessibilityLabel="현재 방향 확인"
  onPress={() => {
+    if (Platform.OS === 'web') {
+      Alert.alert('웹 방향 센서 미지원', '브라우저에서는 나침반 방향을 안내하지 않습니다. 지도와 위치 기능은 사용할 수 있습니다.');
+      return;
+    }
+
 
   setTimeout(() => {
 
@@ -1225,6 +1226,7 @@ setTimeout(() => {
               </View>
 
               <TouchableOpacity
+                  speechLabel={"길안내 종료"}
                 accessible={true}
                 accessibilityRole="button"
                 accessibilityLabel="길안내 종료"
@@ -1257,6 +1259,7 @@ setTimeout(() => {
               </TouchableOpacity>
 
               <TouchableOpacity
+                  speechLabel={isRecognitionOn ? '주변 인식 끄기' : '주변 인식 켜기'}
                 accessible={true}
                 accessibilityRole="button"
                 accessibilityLabel={isRecognitionOn ? '주변 인식 끄기' : '주변 인식 켜기'}
@@ -1326,7 +1329,8 @@ setTimeout(() => {
               ) : isRecentHistoryMode ? (
               <View style={{ flex: 1, backgroundColor: '#000' }}>
                 <View style={styles.header}>
-                  <TouchableOpacity onPress={() => setIsRecentHistoryMode(false)}>
+                  <TouchableOpacity
+                  speechLabel={"뒤로가기"} onPress={() => setIsRecentHistoryMode(false)}>
                     <Ionicons name="chevron-back" size={32} color={themeColor} />
                   </TouchableOpacity>
                   <Text style={styles.headerTitle}>최신 기록</Text>
@@ -1359,6 +1363,7 @@ setTimeout(() => {
                           }}
                         >
                           <TouchableOpacity
+                  speechLabel={place.name}
                             onPress={() => startRouteToPlace(place)}
                           >
                             <Text style={{ color: 'white', fontSize: 18, fontWeight: '700' }}>
@@ -1377,6 +1382,7 @@ setTimeout(() => {
                             }}
                           >
                             <TouchableOpacity
+                  speechLabel={'삭제'}
                               onPress={() => {
                                 setRecentPlaces(prev =>
                                   prev.filter(
@@ -1389,7 +1395,7 @@ setTimeout(() => {
                                   )
                                 );
                                 Speech.stop();
-                                Speech.speak('최신 기록에서 삭제되었습니다', {
+                                Speech.speak('최근 목적지 삭제', {
                                   language: 'ko-KR',
                                 });
                               }}
@@ -1444,6 +1450,7 @@ setTimeout(() => {
 
                   <View style={{ flexDirection: 'row', gap: 10 }}>
                     <TouchableOpacity
+                  speechLabel={"지도 안내"}
                       accessible={true}
                       accessibilityRole="button"
                       accessibilityLabel="현재 지도 안내 듣기"
@@ -1470,6 +1477,7 @@ setTimeout(() => {
                     </TouchableOpacity>
 
                     <TouchableOpacity
+                  speechLabel={"더보기"}
                       accessible={true}
                       accessibilityRole="button"
                       accessibilityLabel="더보기 메뉴 열기"
@@ -1503,6 +1511,7 @@ setTimeout(() => {
                   }}
                 >
                   <TouchableOpacity
+                  speechLabel={"목적지 검색"}
   accessible={true}
   accessibilityRole="button"
   accessibilityLabel="목적지 검색"
@@ -1556,6 +1565,7 @@ setTimeout(() => {
                     }}
                   >
                     <TouchableOpacity
+                  speechLabel={"즐겨찾기"}
                       accessible={true}
                       accessibilityRole="button"
                       accessibilityLabel="즐겨찾기 열기"
@@ -1566,6 +1576,7 @@ setTimeout(() => {
                     </TouchableOpacity>
                     <View style={{ width: 1, backgroundColor: '#333' }} />
                     <TouchableOpacity
+                  speechLabel={"최근 목적지"}
                       accessible={true}
                       accessibilityRole="button"
                       accessibilityLabel="최근 목적지 열기"
@@ -1585,6 +1596,7 @@ setTimeout(() => {
                     }}
                   >
                     <TouchableOpacity
+                  speechLabel={"지도"}
                       accessible={true}
                       accessibilityRole="button"
                       accessibilityLabel="지도 탭"
@@ -1595,6 +1607,7 @@ setTimeout(() => {
                     </TouchableOpacity>
 
                     <TouchableOpacity
+                  speechLabel={"길찾기"}
                       accessible={true}
                       accessibilityRole="button"
                       accessibilityLabel="길찾기 탭"
@@ -1607,6 +1620,7 @@ setTimeout(() => {
 </Text>
 </TouchableOpacity>
 <TouchableOpacity
+                  speechLabel={"더보기"}
   accessible={true}
   accessibilityRole="button"
   accessibilityLabel="더보기 탭"
@@ -1643,25 +1657,6 @@ setTimeout(() => {
 export default function SeeQFinalApp() {
   const [heading, setHeading] = useState(0);
 
-  useEffect(() => {
-    const updateScreenReaderState = (enabled: boolean) => {
-      isScreenReaderEnabled = enabled;
-
-      // 보조기술을 켠 순간 이미 재생 중인 앱 TTS도 멈춘다.
-      if (enabled) {
-        ExpoSpeech.stop();
-      }
-    };
-
-    AccessibilityInfo.isScreenReaderEnabled().then(updateScreenReaderState);
-    const subscription = AccessibilityInfo.addEventListener(
-      'screenReaderChanged',
-      updateScreenReaderState
-    );
-
-    return () => subscription.remove();
-  }, []);
-
   // 🔥 알림 권한 요청
   useEffect(() => {
     const requestNotificationPermission = async () => {
@@ -1687,7 +1682,15 @@ export default function SeeQFinalApp() {
   const [pathLogMode, setPathLogMode] = useState<'menu' | 'movement' | 'guardian'>('menu');
   const [userType, setUserType] = useState('user');
   const [currentUser, setCurrentUser] = useState<any>(auth.currentUser);
-  const [myLocation, setMyLocation] = useState<any>(null); // 내 현재 위치
+  const [myLocation, setMyLocation] = useState<any>(null);
+  const [webDemoOrigin, setWebDemoOrigin] = useState<{ latitude: number; longitude: number } | null>(null);
+  const [webLocationRetry, setWebLocationRetry] = useState(0);
+  const webDisplayLocation = myLocation || (webDemoOrigin ? { coords: webDemoOrigin } : null);
+  const requestWebLocation = () => {
+    setWebDemoOrigin(null);
+    setRouteCoords([]); setGuidePoints([]); setDestinationCoords(null);
+    setWebLocationRetry(value => value + 1);
+  }; // 내 현재 위치
   const [targetLocation, setTargetLocation] = useState<any>(null); // (보호자용) 사용자 위치
   const [emergencyStatus, setEmergencyStatus] = useState(false);
   const [shareLocation, setShareLocation] = useState(false);
@@ -1829,6 +1832,7 @@ export default function SeeQFinalApp() {
 
 
   const handleEmailLogin = async () => {
+    if (!requireBackend()) return;
     const emailText = emailRef.current.trim();
     const passwordText = passwordRef.current;
 
@@ -1959,6 +1963,7 @@ try {
   };
 
   const handleEmailSignup = async () => {
+    if (!requireBackend()) return;
     const nameText = signupNameRef.current.trim();
     const idText = signupIdRef.current.trim();
     const emailText = signupEmailRef.current.trim();
@@ -1968,6 +1973,10 @@ try {
     if (!nameText || !idText || !emailText || !passwordText.trim() || !confirmPasswordText.trim()) {
       Alert.alert('입력 필요', '이름, 아이디, 이메일, 비밀번호를 모두 입력해 주세요.');
       return;
+    }
+
+    if (Platform.OS === 'web' && /[.#$\[\]\/]/.test(idText)) {
+      Alert.alert('아이디 확인', '아이디에 . # $ [ ] / 문자를 사용할 수 없습니다.'); return;
     }
 
     if (passwordText.length < 6) {
@@ -2003,7 +2012,10 @@ let createdPairCode = null;
         if (createdPairCode) setMyPairCode(createdPairCode);
       } catch (profileError) {
         console.log('프로필 DB 저장 실패', profileError);
+        if (Platform.OS === 'web') { await signOut(auth); throw profileError; }
       }
+
+      if (Platform.OS === 'web') await signOut(auth);
 
       Alert.alert(
   '인증 메일 발송',
@@ -2068,6 +2080,7 @@ let createdPairCode = null;
 };
 
   const requireLogin = (nextScreen: string) => {
+    if (!requireBackend()) return;
     if (!currentUser) {
       Alert.alert('로그인 필요', '로그인 후 이용할 수 있습니다.');
       setCurrentScreen('login');
@@ -2206,8 +2219,13 @@ return;
 
 
   useEffect(() => {
+    if (backendError) return;
+    let authGeneration = 0;
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
-      setCurrentUser(user);
+      const session = ++authGeneration;
+      if (Platform.OS === 'web' && user && !user.emailVerified) { setCurrentUser(null); return; }
+      // Keep persistence inactive until this browser account's own data is hydrated.
+      setCurrentUser(Platform.OS === 'web' ? null : user);
 
       if (!user) {
         setFavorites([]);
@@ -2222,11 +2240,12 @@ return;
       }
 
       try {
-        const savedFavorites = await AsyncStorage.getItem(`favorites:${user.uid}`);
-        const savedRecentPlaces = await AsyncStorage.getItem(`recentPlaces:${user.uid}`);
-        const savedGuardianTargets = await AsyncStorage.getItem(`guardianTargets:${user.uid}`);
-        const savedMovementHistory = await AsyncStorage.getItem(`movementHistory:${user.uid}`);
+        const savedFavorites = await AsyncStorage.getItem(`${storageNamespace}favorites:${user.uid}`);
+        const savedRecentPlaces = await AsyncStorage.getItem(`${storageNamespace}recentPlaces:${user.uid}`);
+        const savedGuardianTargets = await AsyncStorage.getItem(`${storageNamespace}guardianTargets:${user.uid}`);
+        const savedMovementHistory = await AsyncStorage.getItem(`${storageNamespace}movementHistory:${user.uid}`);
 
+        if (Platform.OS === 'web' && session !== authGeneration) return;
         setFavorites(savedFavorites ? JSON.parse(savedFavorites) : []);
         setRecentPlaces(savedRecentPlaces ? JSON.parse(savedRecentPlaces) : []);
         setGuardianTargets(savedGuardianTargets ? JSON.parse(savedGuardianTargets) : []);
@@ -2235,7 +2254,13 @@ return;
     const profileSnapshot = await get(ref(db, `profiles/${user.uid}`));
 const profile = profileSnapshot.val();
 
+if (Platform.OS === 'web' && session !== authGeneration) return;
 console.log('🔥 profile', profile);
+        if (Platform.OS === 'web' && profile && user.emailVerified) {
+          setCurrentUser(user);
+          setUserType(profile.type);
+          setCurrentScreen(profile.type === 'guardian' ? 'home' : 'route');
+        }
 
         if (profile?.pairCode) {
           setMyPairCode(profile.pairCode);
@@ -2269,7 +2294,7 @@ console.log('🔥 profile', profile);
     if (!currentUser) return;
 
     AsyncStorage.setItem(
-      `favorites:${currentUser.uid}`,
+      `${storageNamespace}favorites:${currentUser.uid}`,
       JSON.stringify(favorites)
     );
   }, [favorites, currentUser]);
@@ -2278,7 +2303,7 @@ console.log('🔥 profile', profile);
     if (!currentUser) return;
 
     AsyncStorage.setItem(
-      `recentPlaces:${currentUser.uid}`,
+      `${storageNamespace}recentPlaces:${currentUser.uid}`,
       JSON.stringify(recentPlaces)
     );
   }, [recentPlaces, currentUser]);
@@ -2287,7 +2312,7 @@ console.log('🔥 profile', profile);
     if (!currentUser) return;
 
     AsyncStorage.setItem(
-      `guardianTargets:${currentUser.uid}`,
+      `${storageNamespace}guardianTargets:${currentUser.uid}`,
       JSON.stringify(guardianTargets)
     );
   }, [guardianTargets, currentUser]);
@@ -2296,7 +2321,7 @@ console.log('🔥 profile', profile);
     if (!currentUser) return;
 
     AsyncStorage.setItem(
-      `movementHistory:${currentUser.uid}`,
+      `${storageNamespace}movementHistory:${currentUser.uid}`,
       JSON.stringify(movementHistory)
     );
   }, [movementHistory, currentUser]);
@@ -2625,6 +2650,13 @@ if (distance <= TURN_NOW_DISTANCE_METERS && stage < 2) {
 
 
   useEffect(() => {
+    if (Platform.OS !== 'web' || !currentUser || !isUser) return;
+    return onValue(ref(db, `users/${currentUser.uid}/status`), snapshot => {
+      setEmergencyStatus(!!snapshot.val()?.emergency);
+    });
+  }, [currentUser, isUser]);
+
+  useEffect(() => {
     if (!currentUser) return;
 
     const shareRef = ref(db, `users/${currentUser.uid}/shareLocation`);
@@ -2661,7 +2693,7 @@ if (distance <= TURN_NOW_DISTANCE_METERS && stage < 2) {
       }
 
       const targetSnapshot = await get(
-        ref(db, `users/${pairedUid}`)
+        ref(db, `${Platform.OS === 'web' ? 'profiles' : 'users'}/${pairedUid}`)
       );
 
       const target = targetSnapshot.val();
@@ -2713,7 +2745,7 @@ if (distance <= TURN_NOW_DISTANCE_METERS && stage < 2) {
 
       try {
         const [guardianUserSnapshot, guardianProfileSnapshot] = await Promise.all([
-          get(ref(db, `users/${guardianUid}`)),
+          get(ref(db, `${Platform.OS === 'web' ? 'profiles' : 'users'}/${guardianUid}`)),
           get(ref(db, `profiles/${guardianUid}`)),
         ]);
         const guardianUser = guardianUserSnapshot.val() || {};
@@ -3033,6 +3065,11 @@ console.log(
     lon: number,
     type: 'user' | 'guardian'
   ) => {
+    if (Platform.OS === 'web') {
+      const text = '위도 ' + lat.toFixed(5) + ', 경도 ' + lon.toFixed(5);
+      if (type === 'user') setUserAddress(text); else setGuardianAddress(text);
+      return text;
+    }
     try {
       const result = await Location.reverseGeocodeAsync({
         latitude: lat,
@@ -3071,12 +3108,13 @@ console.log(
   // ------------------------------------------------------------
   const searchPlace = async (keyword: string, page = 1) => {
     try {
-      if (!myLocation?.coords) {
+      const origin = myLocation?.coords || webDemoOrigin;
+      if (!origin) {
         throw new Error('현재 위치를 확인하지 못했습니다. 위치 권한과 GPS 상태를 확인해 주세요.');
       }
 
-      const originLat = myLocation.coords.latitude;
-      const originLon = myLocation.coords.longitude;
+      const originLat = origin.latitude;
+      const originLon = origin.longitude;
 
       const data = await requestTmap(
         `https://apis.openapi.sk.com/tmap/pois?version=1&format=json` +
@@ -3268,7 +3306,152 @@ return a.distance - b.distance;
       });
     };
 
+    const startGuardianTracking = () => {
+      // 3) 보호자 모드면 Firebase 실시간 수신
+      if (!isUser) {
+        const targetUid = selectedGuardianTarget?.uid || guardianTargets[0]?.uid;
+
+        if (!targetUid) {
+          setCanGuardianViewLocation(false);
+          setTargetLocation(null);
+          setMoveLogs(["연결된 관리 대상이 없습니다"]);
+          return;
+        }
+
+        const locationRef = ref(db, `users/${targetUid}/location`);
+        const shareRef = ref(db, `users/${targetUid}/shareLocation`);
+        const moveHistoryRef = ref(db, `users/${targetUid}/moveHistory`);
+
+        let isShared = false;
+        let isEmergency = false;
+        let latestLocationData: any = null;
+
+        const subscribeCoordinates = () => {
+        unsubscribeLocation = onValue(locationRef, async (snapshot) => {
+          const data = snapshot.val();
+
+          if (data) {
+            latestLocationData = data;
+
+            if (isShared || isEmergency) {
+              setTargetLocation(data);
+              const addressText = await getAddress(data.latitude, data.longitude, 'guardian');
+              pushGuardianLog(addressText);
+            } else {
+              setTargetLocation(null);
+            }
+          }
+        });
+
+        unsubscribeMoveHistory = onValue(moveHistoryRef, (snapshot) => {
+          const data = snapshot.val();
+
+          if (Array.isArray(data)) {
+            setMovementHistory(pruneMovementHistory(data));
+          } else {
+            setMovementHistory([]);
+          }
+        });
+
+        };
+
+        const updatePermission = () => {
+          const canView = isShared || isEmergency;
+          if (Platform.OS === 'web') {
+            if (canView && !unsubscribeLocation) subscribeCoordinates();
+            if (!canView) {
+              unsubscribeLocation?.(); unsubscribeLocation = null;
+              unsubscribeMoveHistory?.(); unsubscribeMoveHistory = null;
+              latestLocationData = null; setMovementHistory([]);
+            }
+          }
+          setCanGuardianViewLocation(canView);
+
+          if (!canView) {
+            setTargetLocation(null);
+            setMoveLogs(["시스템 연결 대기 중..."]); // ⭐ 추가
+          } else if (latestLocationData) {
+            setTargetLocation(latestLocationData);
+          }
+        };
+
+        const offShare = onValue(shareRef, (snapshot) => {
+          isShared = !!snapshot.val();
+          console.log("shareLocation:", isShared);
+          updatePermission();
+        });
+
+        if (Platform.OS !== 'web') subscribeCoordinates();
+
+        const statusRef = ref(db, `users/${targetUid}/status`);
+        const guardianAlertStartedAt = Date.now();
+        const offStatus = onValue(statusRef, async (snapshot) => {
+          const statusData = snapshot.val();
+          const previousEmergency = lastEmergencyStatusRef.current;
+          const firebaseEmergency = !!statusData?.emergency;
+          const emergencyTime = statusData?.timestamp
+            ? new Date(statusData.timestamp).getTime()
+            : 0;
+          const isNewEmergency = emergencyTime > guardianAlertStartedAt;
+
+          if (
+            Platform.OS !== 'web' &&
+            !hasLoadedEmergencyStatusRef.current &&
+            firebaseEmergency &&
+            !isNewEmergency
+          ) {
+            isEmergency = false;
+            setEmergencyStatus(false);
+            updatePermission();
+            lastEmergencyStatusRef.current = false;
+            hasLoadedEmergencyStatusRef.current = true;
+            set(statusRef, {
+              emergency: false,
+              timestamp: new Date().toISOString(),
+            }).catch(() => {
+              console.log('긴급 상태 초기화 실패');
+            });
+            return;
+          }
+
+          isEmergency = firebaseEmergency;
+
+          console.log("emergency:", isEmergency);
+
+          setEmergencyStatus(isEmergency);
+          updatePermission();
+
+          if (
+            hasLoadedEmergencyStatusRef.current &&
+            isEmergency &&
+            !previousEmergency &&
+            isNewEmergency
+          ) {
+            Alert.alert("🚨 긴급 상황", "사용자가 도움을 요청했습니다!");
+            Vibration.vibrate([0, 500, 200, 500]);
+            await Notifications.scheduleNotificationAsync({
+              content: {
+                title: '긴급 위험 알림',
+                body: '사용자가 긴급 도움을 요청했습니다. 현재 위치를 확인하세요.',
+                sound: true,
+              },
+              trigger: null,
+            });
+          }
+
+          lastEmergencyStatusRef.current = isEmergency;
+          hasLoadedEmergencyStatusRef.current = true;
+        });
+
+        unsubscribeStatus = () => {
+          offShare();
+          offStatus();
+        };
+      }
+    };
+
     const startLocationTracking = async () => {
+      if (Platform.OS === 'web' && !isUser) { startGuardianTracking(); return; }
       const { status } = await Location.requestForegroundPermissionsAsync();
       if (status !== 'granted') {
         Alert.alert("권한 필요", "위치 권한을 허용해야 실시간 기능이 작동합니다.");
@@ -3381,136 +3564,10 @@ return a.distance - b.distance;
         }
       );
 
-      // 3) 보호자 모드면 Firebase 실시간 수신
-      if (!isUser) {
-        const targetUid = selectedGuardianTarget?.uid || guardianTargets[0]?.uid;
-
-        if (!targetUid) {
-          setCanGuardianViewLocation(false);
-          setTargetLocation(null);
-          setMoveLogs(["연결된 관리 대상이 없습니다"]);
-          return;
-        }
-
-        const locationRef = ref(db, `users/${targetUid}/location`);
-        const shareRef = ref(db, `users/${targetUid}/shareLocation`);
-        const moveHistoryRef = ref(db, `users/${targetUid}/moveHistory`);
-
-        let isShared = false;
-        let isEmergency = false;
-        let latestLocationData: any = null;
-
-        const updatePermission = () => {
-          const canView = isShared || isEmergency;
-          setCanGuardianViewLocation(canView);
-
-          if (!canView) {
-            setTargetLocation(null);
-            setMoveLogs(["시스템 연결 대기 중..."]); // ⭐ 추가
-          } else if (latestLocationData) {
-            setTargetLocation(latestLocationData);
-          }
-        };
-
-        const offShare = onValue(shareRef, (snapshot) => {
-          isShared = !!snapshot.val();
-          console.log("shareLocation:", isShared);
-          updatePermission();
-        });
-
-        unsubscribeLocation = onValue(locationRef, async (snapshot) => {
-          const data = snapshot.val();
-
-          if (data) {
-            latestLocationData = data;
-
-            if (isShared || isEmergency) {
-              setTargetLocation(data);
-              const addressText = await getAddress(data.latitude, data.longitude, 'guardian');
-              pushGuardianLog(addressText);
-            } else {
-              setTargetLocation(null);
-            }
-          }
-        });
-
-        unsubscribeMoveHistory = onValue(moveHistoryRef, (snapshot) => {
-          const data = snapshot.val();
-
-          if (Array.isArray(data)) {
-            setMovementHistory(pruneMovementHistory(data));
-          } else {
-            setMovementHistory([]);
-          }
-        });
-
-        const statusRef = ref(db, `users/${targetUid}/status`);
-        const guardianAlertStartedAt = Date.now();
-        const offStatus = onValue(statusRef, async (snapshot) => {
-          const statusData = snapshot.val();
-          const previousEmergency = lastEmergencyStatusRef.current;
-          const firebaseEmergency = !!statusData?.emergency;
-          const emergencyTime = statusData?.timestamp
-            ? new Date(statusData.timestamp).getTime()
-            : 0;
-          const isNewEmergency = emergencyTime > guardianAlertStartedAt;
-
-          if (
-            !hasLoadedEmergencyStatusRef.current &&
-            firebaseEmergency &&
-            !isNewEmergency
-          ) {
-            isEmergency = false;
-            setEmergencyStatus(false);
-            updatePermission();
-            lastEmergencyStatusRef.current = false;
-            hasLoadedEmergencyStatusRef.current = true;
-            set(statusRef, {
-              emergency: false,
-              timestamp: new Date().toISOString(),
-            }).catch(() => {
-              console.log('긴급 상태 초기화 실패');
-            });
-            return;
-          }
-
-          isEmergency = firebaseEmergency;
-
-          console.log("emergency:", isEmergency);
-
-          setEmergencyStatus(isEmergency);
-          updatePermission();
-
-          if (
-            hasLoadedEmergencyStatusRef.current &&
-            isEmergency &&
-            !previousEmergency &&
-            isNewEmergency
-          ) {
-            Alert.alert("🚨 긴급 상황", "사용자가 도움을 요청했습니다!");
-            Vibration.vibrate([0, 500, 200, 500]);
-            await Notifications.scheduleNotificationAsync({
-              content: {
-                title: '긴급 위험 알림',
-                body: '사용자가 긴급 도움을 요청했습니다. 현재 위치를 확인하세요.',
-                sound: true,
-              },
-              trigger: null,
-            });
-          }
-
-          lastEmergencyStatusRef.current = isEmergency;
-          hasLoadedEmergencyStatusRef.current = true;
-        });
-
-        unsubscribeStatus = () => {
-          offShare();
-          offStatus();
-        };
-      }
+      startGuardianTracking();
     };
 
-    startLocationTracking();
+    startLocationTracking().catch(error => console.warn('[SeeQ] 위치 추적 시작 실패', error));
 
     return () => {
       if (watchSubscription) watchSubscription.remove();
@@ -3518,7 +3575,7 @@ return a.distance - b.distance;
       if (unsubscribeStatus) unsubscribeStatus();
       if (unsubscribeMoveHistory) unsubscribeMoveHistory();
     };
-  }, [userType, selectedGuardianTarget, guardianTargets, currentUser]);
+  }, [userType, selectedGuardianTarget, guardianTargets, currentUser, webLocationRetry]);
 
 
   // --- [화면] 동선 기록 (수정된 로직 적용) ---
@@ -3544,7 +3601,8 @@ return a.distance - b.distance;
       return (
         <View style={styles.container}>
           <View style={styles.header}>
-            <TouchableOpacity onPress={() => setCurrentScreen('home')}>
+            <TouchableOpacity
+                  speechLabel={"뒤로가기"} onPress={() => setCurrentScreen('home')}>
               <Ionicons name="chevron-back" size={32} color={themeColor} />
             </TouchableOpacity>
             <Text style={styles.headerTitle}>사용자 위치 확인</Text>
@@ -3568,7 +3626,8 @@ return a.distance - b.distance;
       return (
         <View style={styles.container}>
           <View style={styles.header}>
-            <TouchableOpacity onPress={() => setCurrentScreen('home')}>
+            <TouchableOpacity
+                  speechLabel={"뒤로가기"} onPress={() => setCurrentScreen('home')}>
               <Ionicons name="chevron-back" size={32} color={themeColor} />
             </TouchableOpacity>
             <Text style={styles.headerTitle}>실시간 위치</Text>
@@ -3631,7 +3690,8 @@ return a.distance - b.distance;
       return (
         <View style={styles.container}>
           <View style={styles.header}>
-            <TouchableOpacity onPress={() => setCurrentScreen('home')}>
+            <TouchableOpacity
+                  speechLabel={"뒤로가기"} onPress={() => setCurrentScreen('home')}>
               <Ionicons name="chevron-back" size={32} color={themeColor} />
             </TouchableOpacity>
             <Text style={styles.headerTitle}>기록 보기</Text>
@@ -3640,6 +3700,7 @@ return a.distance - b.distance;
 
           <View style={{ flex: 1, paddingHorizontal: 22, paddingTop: 18 }}>
             <TouchableOpacity
+                  speechLabel={"이동 기록"}
               onPress={() => setPathLogMode('movement')}
               style={{
                 backgroundColor: '#111',
@@ -3678,6 +3739,7 @@ return a.distance - b.distance;
             </TouchableOpacity>
 
             <TouchableOpacity
+                  speechLabel={"보호자 기록"}
               onPress={() => setPathLogMode('guardian')}
               style={{
                 backgroundColor: '#111',
@@ -3726,7 +3788,8 @@ return a.distance - b.distance;
       return (
         <View style={styles.container}>
           <View style={styles.header}>
-            <TouchableOpacity onPress={() => setPathLogMode('menu')}>
+            <TouchableOpacity
+                  speechLabel={"뒤로가기"} onPress={() => setPathLogMode('menu')}>
               <Ionicons name="chevron-back" size={32} color={themeColor} />
             </TouchableOpacity>
             <Text style={styles.headerTitle}>보호자 기록</Text>
@@ -3833,7 +3896,8 @@ return a.distance - b.distance;
     return (
       <View style={styles.container}>
         <View style={styles.header}>
-          <TouchableOpacity onPress={() => setPathLogMode('menu')}><Ionicons name="chevron-back" size={32} color={themeColor} /></TouchableOpacity>
+          <TouchableOpacity
+                  speechLabel={"뒤로가기"} onPress={() => setPathLogMode('menu')}><Ionicons name="chevron-back" size={32} color={themeColor} /></TouchableOpacity>
           <Text style={styles.headerTitle}>이동 기록</Text>
           <View style={{ width: 32 }} />
         </View>
@@ -3857,6 +3921,7 @@ return a.distance - b.distance;
 
             return (
               <TouchableOpacity
+                  speechLabel={item.label}
                 key={item.key}
                 onPress={() => setHistoryRange(item.key as 'today' | '7days' | '30days')}
                 style={{
@@ -4033,6 +4098,7 @@ return a.distance - b.distance;
           contentContainerStyle={{ flexGrow: 1, paddingHorizontal: 28, justifyContent: 'center' }}
         >
           <TouchableOpacity
+                  speechLabel={"뒤로가기"}
             onPress={() => setCurrentScreen('home')}
              accessible={true}
               accessibilityRole="button"
@@ -4053,12 +4119,14 @@ return a.distance - b.distance;
 
           <View style={styles.typeSelector}>
             <TouchableOpacity
+                  speechLabel={"사용자용"}
               style={[styles.typeButton, isUser && { backgroundColor: '#222', borderColor: BRAND_COLOR, borderWidth: 1 }]}
               onPress={() => setUserType('user')}
             >
               <Text style={[styles.typeButtonText, isUser && { color: BRAND_COLOR }]}>사용자용</Text>
             </TouchableOpacity>
             <TouchableOpacity
+                  speechLabel={"보호자용"}
               style={[styles.typeButton, !isUser && { backgroundColor: '#222', borderColor: '#FFF', borderWidth: 1 }]}
               onPress={() => setUserType('guardian')}
             >
@@ -4135,6 +4203,7 @@ return a.distance - b.distance;
           
 
    <TouchableOpacity
+                  speechLabel={"이메일 로그인"}
               style={{
                 height: 58,
                 borderRadius: 14,
@@ -4149,6 +4218,7 @@ return a.distance - b.distance;
             </TouchableOpacity>
 
   <TouchableOpacity
+                  speechLabel={"회원가입"}
               style={{
                 height: 52,
                 borderRadius: 14,
@@ -4167,8 +4237,10 @@ return a.distance - b.distance;
           </View>
 
 <TouchableOpacity
+                  speechLabel={"비밀번호 찾기"}
   onPress={async () => {
 
+    if (!requireBackend()) return;
     const emailText = emailRef.current.trim();
 
     if (!emailText) {
@@ -4277,6 +4349,7 @@ return a.distance - b.distance;
           contentContainerStyle={{ flexGrow: 1, paddingHorizontal: 28, paddingTop: 72, paddingBottom: 28 }}
         >
           <TouchableOpacity
+                  speechLabel={"뒤로가기"}
             onPress={() => setCurrentScreen('login')}
             style={{ width: 48, height: 48, justifyContent: 'center', marginBottom: 12 }}
           >
@@ -4297,12 +4370,14 @@ return a.distance - b.distance;
 
           <View style={styles.typeSelector}>
             <TouchableOpacity
+                  speechLabel={"사용자용"}
               style={[styles.typeButton, isUser && { backgroundColor: '#222', borderColor: BRAND_COLOR, borderWidth: 1 }]}
               onPress={() => setUserType('user')}
             >
               <Text style={[styles.typeButtonText, isUser && { color: BRAND_COLOR }]}>사용자용</Text>
             </TouchableOpacity>
             <TouchableOpacity
+                  speechLabel={"보호자용"}
               style={[styles.typeButton, !isUser && { backgroundColor: '#222', borderColor: '#FFF', borderWidth: 1 }]}
               onPress={() => setUserType('guardian')}
             >
@@ -4340,6 +4415,7 @@ return a.distance - b.distance;
             ))}
 
             <TouchableOpacity
+                  speechLabel={"이메일 인증하고 가입하기"}
               style={{
                 height: 60,
                 borderRadius: 14,
@@ -4420,7 +4496,8 @@ return a.distance - b.distance;
     return (
       <View style={styles.container}>
         <View style={styles.header}>
-          <TouchableOpacity onPress={() => setCurrentScreen('home')}>
+          <TouchableOpacity
+                  speechLabel={"뒤로가기"} onPress={() => setCurrentScreen('home')}>
             <Ionicons name="chevron-back" size={32} color={themeColor} />
           </TouchableOpacity>
           <Text style={styles.headerTitle}>설정</Text>
@@ -4442,6 +4519,7 @@ return a.distance - b.distance;
             >
               {section.map((item, itemIndex) => (
                 <TouchableOpacity
+                  speechLabel={item.title}
                   key={item.title}
                   onPress={item.onPress}
                   style={{
@@ -4479,6 +4557,7 @@ return a.distance - b.distance;
 
           {currentUser && (
             <TouchableOpacity
+                  speechLabel={"로그아웃"}
               style={{
                 height: 64,
                 borderRadius: 16,
@@ -4514,6 +4593,7 @@ return a.distance - b.distance;
         </View>
         <Text style={[styles.headerTitle, { flex: 1, textAlign: 'center' }]}>보호자용</Text>
         <TouchableOpacity
+                  speechLabel={"로그인"}
           onPress={() => setCurrentScreen('login')}
           style={{ width: 88, alignItems: 'flex-end' }}
         >
@@ -4561,6 +4641,7 @@ return a.distance - b.distance;
           ) : (
             guardianTargets.map((target, index) => (
               <TouchableOpacity
+                  speechLabel={`${target.name} 위치`}
                 key={target.id}
                 style={{
                   backgroundColor: '#1A1A1A',
@@ -4571,7 +4652,7 @@ return a.distance - b.distance;
                   alignItems: 'center',
                 }}
                 onPress={() => {
-                  handleVoice(`${target.name}의 위치 화면으로 이동합니다`);
+                  handleVoice(`${target.name} 위치`);
                   setSelectedGuardianTarget(target);
                   setCurrentScreen('pathLog');
                 }}
@@ -4604,6 +4685,7 @@ return a.distance - b.distance;
                   </Text>
                 </View>
                 <TouchableOpacity
+                  speechLabel={'연결 해제'}
  onPress={async () => {
   console.log('삭제 target', target);
   console.log('현재 사용자', currentUser?.uid);
@@ -4672,6 +4754,7 @@ return a.distance - b.distance;
           )}
 
           <TouchableOpacity
+                  speechLabel={"새로운 대상 추가"}
             onPress={addGuardianTarget}
             style={{
               backgroundColor: '#1A1A1A',
@@ -4694,6 +4777,7 @@ return a.distance - b.distance;
 
         <View style={{ flexDirection: 'row', gap: 12, marginBottom: 12 }}>
           <TouchableOpacity
+                  speechLabel={"실시간 위치"}
             style={{
               flex: 1,
               height: 118,
@@ -4713,6 +4797,7 @@ return a.distance - b.distance;
           </TouchableOpacity>
 
           <TouchableOpacity
+                  speechLabel={"위험 알림"}
             disabled={!emergencyStatus}
             style={{
               flex: 1,
@@ -4747,6 +4832,7 @@ return a.distance - b.distance;
         </View>
 
         <TouchableOpacity
+                  speechLabel={'영상 기록'}
           style={{
             backgroundColor: '#151515',
             borderRadius: 18,
@@ -4768,6 +4854,7 @@ return a.distance - b.distance;
         </TouchableOpacity>
 
         <TouchableOpacity
+                  speechLabel={"설정"}
           style={{
             backgroundColor: '#151515',
             borderRadius: 18,
@@ -4788,6 +4875,7 @@ return a.distance - b.distance;
 
         {currentUser && (
           <TouchableOpacity
+                  speechLabel={"로그아웃"}
             style={{
               backgroundColor: '#151515',
               borderRadius: 18,
@@ -4812,6 +4900,7 @@ return a.distance - b.distance;
     <View style={styles.container}>
       {!isUser && emergencyStatus && (
         <TouchableOpacity
+                  speechLabel={"긴급 알림 닫기"}
           style={styles.emergencyBanner}
           onPress={async () => {
             setEmergencyStatus(false);
@@ -4830,17 +4919,20 @@ return a.distance - b.distance;
       )}
 
       <View style={styles.header}>
-        <TouchableOpacity onPress={() => setCurrentScreen('route')}>
+        <TouchableOpacity
+                  speechLabel={"지도"} onPress={() => setCurrentScreen('route')}>
           <Ionicons name="map" size={30} color={themeColor} />
         </TouchableOpacity>
         <Text style={styles.headerTitle}>더보기</Text>
-        <TouchableOpacity onPress={() => setCurrentScreen('login')}>
+        <TouchableOpacity
+                  speechLabel={"로그인"} onPress={() => setCurrentScreen('login')}>
           <Ionicons name="person-circle" size={30} color="white" />
         </TouchableOpacity>
       </View>
 
       <ScrollView contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 28 }}>
         <TouchableOpacity
+                  speechLabel={"주변 인식 연결"}
           accessibilityRole="button"
           accessibilityLabel={`주변 인식 연결. ${hazardAlerts.status}`}
           onPress={() => setCurrentScreen('hazardSettings')}
@@ -4855,6 +4947,7 @@ return a.distance - b.distance;
         </TouchableOpacity>
         <View style={{ flexDirection: 'row', gap: 12, marginTop: 12, marginBottom: 12 }}>
           <TouchableOpacity
+                  speechLabel={'영상 기록'}
             style={{
               flex: 1,
               height: 116,
@@ -4869,7 +4962,7 @@ return a.distance - b.distance;
                 return;
               }
 
-              handleVoice('영상 기록 화면으로 이동합니다');
+              handleVoice('영상 기록');
               setCurrentScreen('videoList');
             }}
           >
@@ -4880,6 +4973,7 @@ return a.distance - b.distance;
           </TouchableOpacity>
 
           <TouchableOpacity
+                  speechLabel={shareLocation ? '위치 공유 끄기' : '위치 공유 켜기'}
             style={{
               flex: 1,
               height: 116,
@@ -4939,6 +5033,7 @@ return a.distance - b.distance;
         </View>
 
         <TouchableOpacity
+                  speechLabel={emergencyStatus ? '도움 요청 해제' : sosConfirmMode ? '도움 요청 전송' : '긴급 도움 요청'}
           style={{
             backgroundColor:
   emergencyStatus
@@ -4957,6 +5052,24 @@ return a.distance - b.distance;
   isUser
     ? async () => {
 
+        if (Platform.OS === 'web') {
+          if (!requireBackend()) return;
+          if (!currentUser) { requireLogin('home'); return; }
+          if (!emergencyStatus && !sosConfirmMode) {
+            setSosConfirmMode(true); Speech.speak('긴급 도움 요청. 다시 누르면 전송');
+            setTimeout(() => setSosConfirmMode(false), 4000); return;
+          }
+          const next = !emergencyStatus;
+          setSosConfirmMode(false);
+          try {
+            if (next && myLocation?.coords) await set(ref(db, `users/${currentUser.uid}/location`), { latitude: myLocation.coords.latitude, longitude: myLocation.coords.longitude, timestamp: new Date().toISOString() });
+            await set(ref(db, `users/${currentUser.uid}/status`), { emergency: next, timestamp: new Date().toISOString() });
+            setEmergencyStatus(next);
+            Speech.speak(next ? '전시용 서버에 도움 요청을 저장했습니다' : '도움 요청을 해제했습니다');
+            if (next && !myLocation?.coords) Alert.alert('위치 미포함', '도움 요청은 저장했지만 실제 위치 권한이 없어 현재 좌표는 보내지 못했습니다.');
+          } catch { Alert.alert('전송 실패', '도움 요청을 저장하지 못했습니다. 연결과 Firebase 권한을 확인해 주세요.'); }
+          return;
+        }
         // 이미 SOS 활성화 상태면 해제
         if (emergencyStatus) {
 
@@ -5044,6 +5157,7 @@ return a.distance - b.distance;
         </TouchableOpacity>
 
         <TouchableOpacity
+                  speechLabel={'기록 보기'}
           style={{
             backgroundColor: '#151515',
             borderRadius: 18,
@@ -5065,6 +5179,7 @@ return a.distance - b.distance;
         </TouchableOpacity>
 
         <TouchableOpacity
+                  speechLabel={'설정'}
           style={{
             backgroundColor: '#151515',
             borderRadius: 18,
@@ -5084,6 +5199,7 @@ return a.distance - b.distance;
 
         {currentUser && (
           <TouchableOpacity
+                  speechLabel={"로그아웃"}
             style={{
               backgroundColor: '#151515',
               borderRadius: 18,
@@ -5134,6 +5250,7 @@ return a.distance - b.distance;
                     연결 코드 {myPairCode}
                   </Text>
                   <TouchableOpacity
+                  speechLabel={"연결 코드 변경"}
                     onPress={refreshMyPairCode}
                     style={{
                       backgroundColor: '#252525',
@@ -5162,6 +5279,7 @@ return a.distance - b.distance;
   return (
     <View style={styles.container}>
       <StatusBar barStyle="light-content" />
+      {Platform.OS === 'web' && <WebExperienceBar backendError={backendError} isDemo={!!webDemoOrigin && !myLocation?.coords} hasLocation={!!myLocation?.coords} onRequestLocation={requestWebLocation} onHazardSettings={() => setCurrentScreen('hazardSettings')} />}
       {currentScreen === 'hazardSettings' && <HazardConnectionScreen controller={hazardAlerts} onBack={() => setCurrentScreen('home')} />}
       {currentScreen === 'login' && LoginView()}
       {currentScreen === 'signup' && SignupView()}
@@ -5170,11 +5288,13 @@ return a.distance - b.distance;
       {currentScreen === 'pathLog' && (!isUser || currentUser ? <PathLogView /> : LoginView())}
       {currentScreen === 'route' && (
         <RouteView
+          onEnableWebDemo={() => setWebDemoOrigin(WEB_DEMO_ORIGIN)}
+          onRetryWebLocation={requestWebLocation}
           isRecognitionOn={hazardAlerts.enabled}
           setIsRecognitionOn={hazardAlerts.setEnabled}
           recognitionStatus={hazardAlerts.status}
           routeCoords={routeCoords}
-          myLocation={myLocation}
+          myLocation={webDisplayLocation}
           themeColor={themeColor}
           heading={heading}
           userAddress={userAddress}
@@ -5208,7 +5328,8 @@ return a.distance - b.distance;
       {currentScreen === 'cameraView' && (
         <View style={styles.container}>
           <View style={styles.header}>
-            <TouchableOpacity onPress={() => setCurrentScreen('home')}>
+            <TouchableOpacity
+                  speechLabel={"뒤로가기"} onPress={() => setCurrentScreen('home')}>
               <Ionicons name="chevron-back" size={32} color={themeColor} />
             </TouchableOpacity>
             <Text style={styles.headerTitle}>현재 위치</Text>
@@ -5292,7 +5413,8 @@ return a.distance - b.distance;
       {currentScreen === 'videoList' && currentUser && (
         <View style={styles.container}>
           <View style={styles.header}>
-            <TouchableOpacity onPress={() => setCurrentScreen('home')}>
+            <TouchableOpacity
+                  speechLabel={"뒤로가기"} onPress={() => setCurrentScreen('home')}>
               <Ionicons name="chevron-back" size={32} color={themeColor} />
             </TouchableOpacity>
             <Text style={styles.headerTitle}>영상 기록</Text>
@@ -5334,6 +5456,7 @@ return a.distance - b.distance;
       )}
       {hazardAlerts.warning && (
         <TouchableOpacity
+                  speechLabel={"경고 닫기"}
           accessibilityRole="button"
           accessibilityLabel={`${hazardAlerts.warning.isTest ? '테스트. ' : ''}${HAZARD_LABEL[hazardAlerts.warning.event]}. ${hazardAlerts.warning.message}. 경고 닫기`}
           style={[styles.hazardOverlay, { backgroundColor: hazardAlerts.warning.event === 'LEVEL1' ? '#FF7168' : '#D2FF00' }]}

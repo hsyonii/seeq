@@ -1,6 +1,8 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useState } from 'react';
-import { Keyboard, ScrollView, StyleSheet, Switch, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { Keyboard, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { SpokenButton as TouchableOpacity } from '@/components/spoken-button';
+import { describeButton } from '@/lib/app-speech';
 import type { HazardController } from '@/hooks/use-hazard-alerts';
 import { HAZARD_LABEL, HAZARD_TYPES } from '@/lib/hazard-protocol';
 
@@ -10,7 +12,7 @@ export function HazardConnectionScreen({ controller, onBack }: { controller: Haz
   return (
     <View style={styles.screen}>
       <View style={styles.header}>
-        <TouchableOpacity accessibilityRole="button" accessibilityLabel="뒤로가기" onPress={onBack} style={styles.back}>
+        <TouchableOpacity speechLabel="뒤로가기" accessibilityRole="button" accessibilityLabel="뒤로가기" onPress={onBack} style={styles.back}>
           <Ionicons name="chevron-back" color="#D2FF00" size={32} />
         </TouchableOpacity>
         <Text style={styles.title}>주변 인식 연결</Text>
@@ -19,7 +21,10 @@ export function HazardConnectionScreen({ controller, onBack }: { controller: Haz
         <View style={styles.card}>
           <View style={styles.row}>
             <Text style={styles.heading}>주변 인식</Text>
-            <Switch accessibilityLabel="주변 인식" value={controller.enabled} onValueChange={controller.setEnabled} trackColor={{ true: '#637900', false: '#444' }} thumbColor="#D2FF00" />
+            <Switch accessibilityLabel="주변 인식" value={controller.enabled} onValueChange={enabled => {
+              controller.setEnabled(enabled);
+              describeButton(enabled ? '주변 인식 켜기' : '주변 인식 끄기');
+            }} trackColor={{ true: '#637900', false: '#444' }} thumbColor="#D2FF00" />
           </View>
           <Text style={[styles.status, { color: controller.status === '연결됨' ? '#D2FF00' : '#ddd' }]} accessibilityLiveRegion="polite">
             {controller.status === '연결됨' ? '라즈베리파이 연결됨' : controller.status}
@@ -35,7 +40,7 @@ export function HazardConnectionScreen({ controller, onBack }: { controller: Haz
             autoCapitalize="none" autoCorrect={false} keyboardType="url" returnKeyType="go" style={styles.input}
             onSubmitEditing={() => { Keyboard.dismiss(); controller.connect(draft); }}
           />
-          <TouchableOpacity accessibilityRole="button" style={styles.primary} onPress={() => { Keyboard.dismiss(); controller.connect(draft); }}>
+          <TouchableOpacity speechLabel="저장하고 연결" accessibilityRole="button" style={styles.primary} onPress={() => { Keyboard.dismiss(); controller.connect(draft); }}>
             <Text style={styles.primaryText}>저장하고 연결</Text>
           </TouchableOpacity>
           {!!controller.error && <Text style={styles.error} accessibilityLiveRegion="polite">{controller.error}</Text>}
@@ -44,12 +49,12 @@ export function HazardConnectionScreen({ controller, onBack }: { controller: Haz
           <Text style={styles.heading}>경고 테스트</Text>
           <Text style={styles.description}>서버 없이 소리·음성·진동을 확인합니다. 실제 감지 결과가 아니며 테스트 표시가 붙습니다.</Text>
           {HAZARD_TYPES.map(event => (
-            <TouchableOpacity key={event} accessibilityRole="button" style={styles.test} onPress={() => controller.test(event)}>
+            <TouchableOpacity speechLabel={`${HAZARD_LABEL[event]} 테스트`} key={event} accessibilityRole="button" style={styles.test} onPress={() => controller.test(event)}>
               <Text style={styles.testText}>{HAZARD_LABEL[event]} 테스트</Text>
               <Ionicons name="volume-high-outline" color="white" size={22} />
             </TouchableOpacity>
           ))}
-          <TouchableOpacity accessibilityRole="button" style={styles.test} onPress={controller.dismiss}>
+          <TouchableOpacity speechLabel="경고 닫기" accessibilityRole="button" style={styles.test} onPress={controller.dismiss}>
             <Text style={styles.testText}>현재 경고 닫기</Text>
             <Ionicons name="close" color="white" size={22} />
           </TouchableOpacity>
