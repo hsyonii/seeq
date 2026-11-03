@@ -95,6 +95,8 @@ class LogicTests(unittest.TestCase):
                 sent.append(json.loads(message))
         server = scope['AppServer'].__new__(scope['AppServer'])
         server._lock = threading.Lock()
+        server._time_sync_anchor = (time.time(), time.monotonic())
+        server._time_sync_notice_printed = False
         server._client = Client()
         server._connection_generation = 1
         server._scene_version = 0

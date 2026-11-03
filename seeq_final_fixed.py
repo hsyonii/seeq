@@ -28,8 +28,8 @@ HOST = '0.0.0.0'
 PORT = 5000
 CONF_THRESHOLD = 0.5
 NMS_THRESHOLD = 0.4
-LEVEL1_CLASS = {'car', 'scooter', 'bicycle', 'motocycle', 'motorcycle', 'person'}
-LEVEL2_CLASS = {'bollard', 'pole', 'traffic_cone', 'obstacle', 'bench', 'hydrant', 'stair', 'tree'}
+LEVEL1_CLASS = {'car', 'scooter', 'bicycle', 'motocycle', 'motorcycle'}
+LEVEL2_CLASS = {'bollard', 'pole', 'traffic_cone', 'obstacle', 'bench', 'hydrant', 'stair', 'tree', 'person'}
 
 
 def make_interpreter(path, threads=2):
@@ -368,6 +368,7 @@ class AppServer:
             ) from exc
         self.logger = logger
         self._lock = threading.Lock()
+        self._time_sync_anchor = None
         self._client = None
         self._connection_generation = 0
         self._polled_generation = 0
@@ -397,12 +398,16 @@ class AppServer:
         self.thread.start()
         self.sender_thread.start()
         print(f'[SERVER] WebSocket 연결 대기: ws://{HOST}:{PORT} (Pi AP IP로 접속)')
+        print('[TIME SYNC] 앱 연결 후 TIME_SYNC 수신 전까지 이벤트 전송을 보류합니다.')
 
     def _handle_client(self, client):
         with self._lock:
             previous = self._client
             self._client = client
             self._connection_generation += 1
+            # Every new app connection must establish its own time-sync anchor.
+            self._time_sync_anchor = None
+            self._time_sync_notice_printed = False
         if previous is not None:
             try:
                 previous.close(code=1000, reason='Replaced by new connection')
@@ -410,8 +415,25 @@ class AppServer:
                 pass
         print(f'[SERVER] 앱 연결됨: {client.remote_address}')
         try:
-            for _ in client:
-                pass
+            for message in client:
+                received_at = time.monotonic()
+                try:
+                    data = json.loads(message)
+                except (ValueError, TypeError, UnicodeDecodeError):
+                    continue
+                if not isinstance(data, dict) or data.get('event') != 'TIME_SYNC':
+                    continue
+                timestamp = data.get('timestamp')
+                # Unix seconds only; reject booleans, NaN, infinity and milliseconds.
+                if (type(timestamp) not in (int, float)
+                        or not math.isfinite(timestamp)
+                        or not 0 < timestamp < 100_000_000_000):
+                    continue
+                with self._lock:
+                    if self._client is not client:
+                        continue
+                    self._time_sync_anchor = (timestamp, received_at)
+                print('[TIME SYNC] 앱 시간으로 timestamp 동기화 완료')
         except Exception as exc:
             print(f'[SERVER] 연결 종료: {exc}')
         finally:
@@ -447,19 +469,47 @@ class AppServer:
             self._last_sent_alert.clear()
             self._last_urgent_at = -1e9
 
+    def is_time_synced(self):
+        """Return True only after the currently connected app has sent TIME_SYNC."""
+        with self._lock:
+            return self._client is not None and self._time_sync_anchor is not None
+
+    def _timestamp(self):
+        """Return app-aligned Unix time; use system time only as a fallback."""
+        with self._lock:
+            anchor = self._time_sync_anchor
+        if anchor is None:
+            return time.time()
+        return anchor[0] + (time.monotonic() - anchor[1])
+
     def send_signal_to_app(self, event_type, message, ttc=None, objects=''):
-        """Queue exact legacy JSON fields; True means queued, not phone-received."""
+        """Queue events only after app time sync; True means queued, not phone-received."""
+        with self._lock:
+            client = self._client
+            generation = self._connection_generation
+            anchor = self._time_sync_anchor
+
         data = {
             'event': event_type,
             'message': message,
             'ttc': round(ttc, 1) if ttc is not None else None,
-            'timestamp': time.time()
+            'timestamp': (
+                anchor[0] + (time.monotonic() - anchor[1])
+                if anchor is not None else time.time()
+            )
         }
-        with self._lock:
-            client = self._client
-            generation = self._connection_generation
+
         if client is None:
             self.logger.record(data, 'DISCONNECTED', objects)
+            return False
+
+        # Do not send events with a Pi-local timestamp before the phone syncs.
+        # The notice is printed once per connection to avoid flooding the console.
+        if anchor is None:
+            with self._lock:
+                if self._client is client and not self._time_sync_notice_printed:
+                    self._time_sync_notice_printed = True
+                    print('[TIME SYNC] 앱 시간 동기화 대기 중: 이벤트 전송을 보류합니다.')
             return False
         now = time.monotonic()
         key = (event_type, message)
@@ -514,7 +564,7 @@ class AppServer:
                 if not current or time.monotonic() - queued_at > 1.5:
                     self.logger.record(data, 'STALE_DROPPED', objects)
                     continue
-                diagnostic_now = time.time()
+                diagnostic_now = self._timestamp()
                 print(
                     f"[WS TIME] event={data['event']} "
                     f"timestamp={data['timestamp']:.3f} "
@@ -861,7 +911,7 @@ def main():
             min_ttc = min((x['risk_time'] for x in danger_objects), default=None)
             sent_priority = False
             if min_ttc is not None and now - last_level1_send >= .5:
-                if server.send_signal_to_app('LEVEL1', '전방 위험물 접근중! 즉시 정지하세요.', min_ttc, ','.join(sorted({names[x['cls_id']] for x in danger_objects}))):
+                if server.send_signal_to_app('LEVEL1', '즉시 정지!', min_ttc, ','.join(sorted({names[x['cls_id']] for x in danger_objects}))):
                     last_level1_send = now
                 sent_priority = True
             elif static_objects and now - last_level2_send >= 2.0:
