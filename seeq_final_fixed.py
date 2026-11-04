@@ -613,6 +613,7 @@ class PiCameraSource:
     """Capture continuously and use only the freshest frame for inference.
 
     A one-frame mailbox avoids applying expensive YOLO inference to old video.
+    Frames are requested as BGR888 so the OpenCV preprocessing path does not swap colors.
     It cannot fix a physically disconnected or timed-out CSI camera.
     """
     def __init__(self):
@@ -622,7 +623,7 @@ class PiCameraSource:
             raise RuntimeError('Picamera2가 없습니다. python3-picamera2 설치를 확인하세요.') from exc
         self.camera = Picamera2()
         config = self.camera.create_video_configuration(
-            main={'size': (640, 480), 'format': 'RGB888'},
+            main={'size': (640, 480), 'format': 'BGR888'},
             buffer_count=3,
             queue=False,
         )
@@ -637,7 +638,7 @@ class PiCameraSource:
         self.camera.start()
         self._thread = threading.Thread(target=self._capture_loop, daemon=True)
         self._thread.start()
-        print('[CAMERA] 최신 프레임 전용 Picamera2 파이프라인 시작 (640x480)')
+        print('[CAMERA] 최신 프레임 전용 Picamera2 파이프라인 시작 (640x480, BGR888)')
 
     def _capture_loop(self):
         while not self._stop.is_set():
