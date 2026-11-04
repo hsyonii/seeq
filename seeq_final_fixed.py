@@ -30,6 +30,7 @@ CONF_THRESHOLD = 0.5
 NMS_THRESHOLD = 0.4
 LEVEL1_CLASS = {'car', 'scooter', 'bicycle', 'motocycle', 'motorcycle'}
 LEVEL2_CLASS = {'bollard', 'pole', 'traffic_cone', 'obstacle', 'bench', 'hydrant', 'stair', 'tree', 'person'}
+URGENT_EVENTS = {'LEVEL1', 'CROSSWALK'}
 
 
 def make_interpreter(path, threads=2):
@@ -518,9 +519,9 @@ class AppServer:
         with self._lock:
             if key in self._queued_alerts or now - self._last_sent_alert.get(key, -1e9) < intervals.get(event_type, 2.0):
                 return False
-            # A recent urgent warning takes precedence over non-urgent speech.
-            if event_type != 'LEVEL1' and (now - self._last_urgent_at < 2.0 or
-                                           any(k[0] == 'LEVEL1' for k in self._queued_alerts)):
+            # LEVEL1 and CROSSWALK share the urgent queue; both outrank ordinary prompts.
+            if event_type not in URGENT_EVENTS and (now - self._last_urgent_at < 2.0 or
+                                                    any(k[0] in URGENT_EVENTS for k in self._queued_alerts)):
                 return False
             self._queued_alerts.add(key)
         with self._lock:
@@ -528,7 +529,7 @@ class AppServer:
             camera_generation = self._camera_generation
         task = (client, generation, data, objects, now, version, camera_generation)
         try:
-            (self.urgent_pending if event_type == 'LEVEL1' else self.pending).put_nowait(task)
+            (self.urgent_pending if event_type in URGENT_EVENTS else self.pending).put_nowait(task)
             return True
         except queue.Full:
             with self._lock:
@@ -553,12 +554,12 @@ class AppServer:
                 with self._lock:
                     current = self._client is client and self._connection_generation == generation
                     current = current and camera_generation == self._camera_generation
-                    # Scene changes invalidate ordinary prompts, but not urgent warnings
-                    # from an otherwise live connection (they expire by age).
-                    if data['event'] != 'LEVEL1':
+                    # Scene changes invalidate ordinary prompts, not urgent alerts.
+                    if data['event'] not in URGENT_EVENTS:
                         current = current and version == self._scene_version
-                    if data['event'] != 'LEVEL1' and (time.monotonic() - self._last_urgent_at < 2.0 or
-                                                      not self.urgent_pending.empty()):
+                    if data['event'] not in URGENT_EVENTS and (
+                            time.monotonic() - self._last_urgent_at < 2.0
+                            or not self.urgent_pending.empty()):
                         current = False
                 # Don't deliver old warnings after a disconnect/reconnect.
                 if not current or time.monotonic() - queued_at > 1.5:
@@ -576,7 +577,7 @@ class AppServer:
                 with self._lock:
                     sent_at = time.monotonic()
                     self._last_sent_alert[(data['event'], data['message'])] = sent_at
-                    if data['event'] == 'LEVEL1':
+                    if data['event'] in URGENT_EVENTS:
                         self._last_urgent_at = sent_at
                 self.logger.record(data, 'SENT', objects)
             except Exception as exc:
@@ -909,25 +910,23 @@ def main():
 
             # Legacy ttc field also carries estimated corridor-entry time for cross traffic.
             min_ttc = min((x['risk_time'] for x in danger_objects), default=None)
-            sent_priority = False
             if min_ttc is not None and now - last_level1_send >= .5:
-                if server.send_signal_to_app('LEVEL1', '즉시 정지!', min_ttc, ','.join(sorted({names[x['cls_id']] for x in danger_objects}))):
+                if server.send_signal_to_app('LEVEL1', '정지! 정지!', min_ttc, ','.join(sorted({names[x['cls_id']] for x in danger_objects}))):
                     last_level1_send = now
-                sent_priority = True
             elif static_objects and now - last_level2_send >= 2.0:
-                if server.send_signal_to_app('LEVEL2', '전방에 장애물이 있습니다.', objects=','.join(sorted({names[x['cls_id']] for x in static_objects}))):
+                if server.send_signal_to_app('LEVEL2', '전방에 장애물 탐지.', objects=','.join(sorted({names[x['cls_id']] for x in static_objects}))):
                     last_level2_send = now
-                sent_priority = True
 
             if crosswalk_detected:
-                if (state != last_crosswalk_state and not sent_priority
+                if (state != last_crosswalk_state
                         and (state == 'ONLY' or signal.confirmed(observed, now))):
-                    messages = {'ONLY': '전방에 횡단보도입니다.',
+                    messages = {'ONLY': '전방에 횡단보도 탐지.',
                                 'RED': '전방에 횡단보도. 빨간불입니다.',
                                 'GREEN': '전방에 횡단보도. 초록불입니다.'}
                     if server.was_sent('CROSSWALK', messages[state], state_since):
                         last_crosswalk_state = state
                     else:
+                        server.send_signal_to_app('LEVEL1', '정지! 정지!')
                         server.send_signal_to_app('CROSSWALK', messages[state], objects='crosswalk,' + state.lower())
 
             # Never issue GO merely because a red signal disappeared.
