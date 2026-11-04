@@ -686,21 +686,18 @@ class PiCameraSource:
 
 
 def open_camera(backend, camera_index):
-    if backend in ('auto', 'picamera2'):
-        try:
-            return PiCameraSource()
-        except Exception as exc:
-            if backend == 'picamera2':
-                raise
-            print(f'[CAMERA] Picamera2 사용 불가: {exc}')
-            print('[CAMERA] OpenCV VideoCapture로 대체합니다.')
-    cap = cv2.VideoCapture(camera_index)
-    if not cap.isOpened():
-        raise RuntimeError('카메라 장치를 열 수 없습니다. CSI 카메라라면 --backend picamera2를 사용하세요.')
-    cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
-    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
-    print(f'[CAMERA] OpenCV 카메라 시작 (index={camera_index})')
-    return cap
+    """Open the Raspberry Pi CSI camera directly through Picamera2.
+
+    SEEQ uses an IMX219 CSI Raspberry Pi Camera Module, not a USB webcam.
+    Therefore we do not fall back to cv2.VideoCapture(), which can produce
+    'Not a video capture device' and 'Camera index out of range' errors.
+    """
+    if backend != 'picamera2':
+        raise RuntimeError(
+            'SEEQ는 Raspberry Pi CSI 카메라(IMX219)를 사용합니다. '
+            '--backend picamera2로 실행하세요.'
+        )
+    return PiCameraSource()
 
 
 def main():
@@ -709,7 +706,7 @@ def main():
     parser.add_argument('--classes', default='classes.txt')
     parser.add_argument('--camera', type=int, default=0)
     parser.add_argument('--display', action='store_true')
-    parser.add_argument('--backend', choices=['auto', 'picamera2', 'opencv'], default='auto')
+    parser.add_argument('--backend', choices=['picamera2'], default='picamera2', help='Raspberry Pi CSI camera backend (IMX219)')
     parser.add_argument('--threads', type=int, default=2)
     parser.add_argument('--log-dir', default='warning_history', help='CSV 경고 이력 폴더')
     parser.add_argument('--stats-interval', type=float, default=10.0, help='속도 통계 출력 주기(초)')
