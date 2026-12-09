@@ -238,14 +238,13 @@ class SimpleTracker:
 
 
 def crossing_time(det, frame_size, horizon=1.5):
-    """Estimated time to overlap the walking corridor; not physical collision TTC."""
+    """화면상 보행 영역에 진입할 때까지의 예상 시간을 반환한다."""
     velocity = det.get('velocity')
     if velocity is None:
         return None
     width, height = frame_size
     x, y, w, h = det['box']
     vx, vy = velocity
-    # Exclude distant/small objects and slow box jitter.
     if (y + h < height * .60 or max(w / width, h / height) < .10
             or abs(vx) < width * .12):
         return None
@@ -257,7 +256,6 @@ def crossing_time(det, frame_size, horizon=1.5):
     enter = max(0., enter)
     if enter > min(horizon, leave):
         return None
-    # Retain the near-ground criterion at the predicted entry time as well.
     if y + h + vy * enter < height * .60:
         return None
     return enter
@@ -484,7 +482,6 @@ class AppServer:
         return anchor[0] + (time.monotonic() - anchor[1])
 
     def send_signal_to_app(self, event_type, message, ttc=None, objects=''):
-        """Queue events only after app time sync; True means queued, not phone-received."""
         with self._lock:
             client = self._client
             generation = self._connection_generation
