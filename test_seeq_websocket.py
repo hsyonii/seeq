@@ -1,16 +1,13 @@
 """Local WebSocket handshake and delivery checks, without camera or inference.
 
-Run: python test_seeq_websocket.py --deps .diagnostic-deps
+Run: python test_seeq_websocket.py
 """
 import argparse
-import ast
 import json
-import math
 from pathlib import Path
-import queue
 import sys
-import threading
 import time
+from test_seeq_logic import scope
 
 
 def main():
@@ -21,30 +18,13 @@ def main():
         sys.path.insert(0, str(Path(args.deps).resolve()))
     import websockets
     from websockets.sync.client import connect
-    from websockets.sync.server import serve
-
-    # Reproduce the old constructor against this installed library.
-    try:
-        old = serve(lambda client: None, '127.0.0.1', 0,
-                    ping_interval=5, ping_timeout=5, close_timeout=2)
-    except TypeError as exc:
-        print(f'OLD STARTUP: {type(exc).__name__}: {exc}')
-    else:
-        old.shutdown()
-        print('OLD STARTUP: supported')
-
-    source = Path(__file__).with_name('seeq_final_fixed.py')
-    tree = ast.parse(source.read_text(encoding='utf-8-sig'))
-    namespace = dict(globals(), HOST='127.0.0.1', PORT=0)
-    exec(compile(ast.Module(body=[n for n in tree.body
-                                 if isinstance(n, ast.ClassDef) and n.name == 'AppServer'],
-                            type_ignores=[]), str(source), 'exec'), namespace)
+    scope.update(HOST='127.0.0.1', PORT=0)
 
     class Logger:
         def record(self, data, status, objects=''):
             pass
 
-    server = namespace['AppServer'](Logger())
+    server = scope['AppServer'](Logger())
     address = f'ws://127.0.0.1:{server.server.socket.getsockname()[1]}/'
     def wait_connected():
         deadline = time.monotonic() + 2

@@ -12,11 +12,15 @@ import time
 import unittest
 
 
-source = Path(__file__).with_name('seeq_final.py')
+source = Path(__file__).with_name('seeq_final_fixed.py')
 tree = ast.parse(source.read_text(encoding='utf-8-sig'))
 scope = dict(globals())
 exec(compile(ast.Module(body=[n for n in tree.body
-                             if isinstance(n, (ast.ClassDef, ast.FunctionDef))],
+                             if isinstance(n, (ast.ClassDef, ast.FunctionDef))
+                             or (isinstance(n, ast.Assign)
+                                 and any(isinstance(target, ast.Name)
+                                         and target.id == 'URGENT_EVENTS'
+                                         for target in n.targets))],
                         type_ignores=[]), str(source), 'exec'), scope)
 
 

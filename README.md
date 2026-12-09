@@ -121,7 +121,6 @@ Raspberry Pi가 AP 역할을 수행하며, 위험 판단과 경고 전송은 외
 | [seeq_final_fixed.py](seeq_final_fixed.py) | Raspberry Pi용 TFLite 추론 및 위험 판단·통신 코드 |
 | [best_int8.tflite](best_int8.tflite) | INT8 TFLite 모델 |
 | [classes.txt](classes.txt) | 객체 클래스 정의 |
-| [seongsu_preview.mp4](seongsu_preview.mp4) | 영상 미리보기 |
 
 Raspberry Pi에서 Picamera2 및 호환 TFLite 런타임을 준비하고, AP 네트워크를 설정한 뒤 실행합니다.
 

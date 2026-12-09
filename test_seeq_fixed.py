@@ -1,34 +1,10 @@
-"""Run legacy regressions and cross-traffic scenarios against the fixed file."""
-import ast
+"""Check cross-traffic and alert priority without camera hardware."""
 import json
-from pathlib import Path
 import queue
 import threading
 import time
 import unittest
-import test_seeq_logic as base
-
-source = Path(__file__).with_name('seeq_final_fixed.py')
-namespace = dict(base.scope)
-tree = ast.parse(source.read_text(encoding='utf-8-sig'))
-exec(compile(ast.Module(body=[
-                            n for n in tree.body
-                            if isinstance(n, (ast.ClassDef, ast.FunctionDef))
-                            or (isinstance(n, ast.Assign)
-                                and any(isinstance(target, ast.Name)
-                                        and target.id == 'URGENT_EVENTS'
-                                        for target in n.targets))
-                        ],
-                        type_ignores=[]), str(source), 'exec'), namespace)
-
-
-class ExistingTests(base.LogicTests):
-    def setUp(self):
-        self.previous_scope = base.scope
-        base.scope = namespace
-
-    def tearDown(self):
-        base.scope = self.previous_scope
+from test_seeq_logic import scope as namespace
 
 
 class CrossingTests(unittest.TestCase):
