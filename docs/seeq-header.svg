@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="300" viewBox="0 0 1200 300">
+<defs><linearGradient id="g" x2="1" y2="1"><stop stop-color="#C6FF00"/><stop offset="1" stop-color="#64D600"/></linearGradient></defs>
+<rect width="1200" height="300" rx="20" fill="#111511"/>
+<path d="M900 0H1200V300H1030Z" fill="#182618"/><path d="M1010 0H1030L1160 300H1140Z" fill="#A6EE00" opacity=".22"/>
+<rect x="65" y="58" width="7" height="180" rx="3" fill="url(#g)"/>
+<text x="100" y="145" font-family="Arial, sans-serif" font-size="100" font-weight="800" letter-spacing="-6" fill="#FFFFFF">See<tspan fill="url(#g)">Q</tspan></text>
+<text x="105" y="193" font-family="Arial, sans-serif" font-size="25" font-weight="600" fill="#E5EAE2">AI-powered walking assistance</text>
+<text x="105" y="230" font-family="Arial, sans-serif" font-size="17" letter-spacing="2" fill="#A6EE00">EDGE AI  /  RISK LOGIC  /  REAL-TIME COMMUNICATION</text>
+<g transform="translate(955 70)" fill="none" stroke="#A6EE00" stroke-width="3"><circle cx="70" cy="80" r="68" opacity=".35"/><circle cx="70" cy="80" r="48" opacity=".6"/><path d="M5 80H135M70 15V145" opacity=".3"/><path d="M70 80L113 39" stroke-width="5" stroke-linecap="round"/><circle cx="70" cy="80" r="7" fill="#A6EE00"/><circle cx="113" cy="39" r="6" fill="#A6EE00"/></g>
+</svg>
