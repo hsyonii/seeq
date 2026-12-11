@@ -1,0 +1,11 @@
+/.expo/
+/.diagnostic-deps/
+/.diagnostic-deps12/
+__pycache__/
+*.py[cod]
+/best.onnx
+/calibration_image_sample_data_20x128x128x3_float32.npy
+/runs/
+*.mp4
+*.pdf
+/seeq2.zip

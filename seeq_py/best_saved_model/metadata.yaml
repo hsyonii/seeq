@@ -1,0 +1,37 @@
+description: Ultralytics best model trained on /content/seeq-28/data.yaml
+author: Ultralytics
+date: '2026-10-22T20:28:14.332974'
+version: 8.4.59
+license: AGPL-3.0 License (https://ultralytics.com/license)
+docs: https://docs.ultralytics.com
+stride: 32
+task: detect
+batch: 1
+imgsz:
+- 640
+- 640
+names:
+  0: bench
+  1: bicycle
+  2: bollard
+  3: braille_block
+  4: car
+  5: crosswalk
+  6: green_light
+  7: motocycle
+  8: obstacle
+  9: person
+  10: pole
+  11: red_light
+  12: scooter
+  13: stair
+  14: traffic_cone
+args:
+  data: coco8.yaml
+  batch: 1
+  fraction: 1.0
+  half: false
+  int8: true
+  nms: false
+channels: 3
+end2end: false
