@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/seeq-header.svg" alt="SeeQ — AI-powered walking assistance" width="100%"/>
+<img src="seeq_py/docs/seeq-header.svg" alt="SeeQ — AI-powered walking assistance" width="100%"/>
 
 ### 시각장애인을 위한 실시간 AI 보행 보조 HW & APP
 
@@ -74,7 +74,7 @@ Raspberry Pi가 AP 역할을 수행하며, 위험 판단과 경고 전송은 외
 
 객체 추적에는 IoU 및 중심 위치 정보를 활용합니다. 신호등은 최소 2회 관측과 시간 조건(적색 0.3초, 녹색 0.6초)을 충족해야 확정하며, 녹색 신호만으로 안전한 횡단을 보장하지 않도록 추가 조건을 적용합니다.
 
-**Source:** [seeq_final_fixed.py](seeq_final_fixed.py)
+**Source:** [seeq_final_fixed.py](seeq_py/seeq_final_fixed.py)
 
 ### 02. 비동기 경고 처리 및 데이터 유효성 관리
 
@@ -108,9 +108,9 @@ Raspberry Pi가 AP 역할을 수행하며, 위험 판단과 경고 전송은 외
 
 | 테스트 | 검증 대상 |
 | --- | --- |
-| [test_seeq_logic.py](test_seeq_logic.py) | 접근 객체 판단, 신호 확정 및 관측 누락, 큐 유효성, 카메라 장애, 로깅 |
-| [test_seeq_websocket.py](test_seeq_websocket.py) | WebSocket 연결, TIME_SYNC 및 메시지 형식 |
-| [test_seeq_fixed.py](test_seeq_fixed.py) | 추가 검증 코드 |
+| [test_seeq_logic.py](seeq_py/test_seeq_logic.py) | 접근 객체 판단, 신호 확정 및 관측 누락, 큐 유효성, 카메라 장애, 로깅 |
+| [test_seeq_websocket.py](seeq_py/test_seeq_websocket.py) | WebSocket 연결, TIME_SYNC 및 메시지 형식 |
+| [test_seeq_fixed.py](seeq_py/test_seeq_fixed.py) | 추가 검증 코드 |
 
 실제 보행 환경에서의 안전성과 종단 간 경고 지연은 별도 실측이 필요합니다. 이 프로젝트는 기존 보행 보조 수단을 대체하지 않는 보조 시스템입니다.
 
@@ -118,13 +118,14 @@ Raspberry Pi가 AP 역할을 수행하며, 위험 판단과 경고 전송은 외
 
 | 파일 | 설명 |
 | --- | --- |
-| [seeq_final_fixed.py](seeq_final_fixed.py) | Raspberry Pi용 TFLite 추론 및 위험 판단·통신 코드 |
-| [best_int8.tflite](best_int8.tflite) | INT8 TFLite 모델 |
-| [classes.txt](classes.txt) | 객체 클래스 정의 |
+| [seeq_final_fixed.py](seeq_py/seeq_final_fixed.py) | Raspberry Pi용 TFLite 추론 및 위험 판단·통신 코드 |
+| [best_int8.tflite](seeq_py/best_int8.tflite) | INT8 TFLite 모델 |
+| [classes.txt](seeq_py/classes.txt) | 객체 클래스 정의 |
 
 Raspberry Pi에서 Picamera2 및 호환 TFLite 런타임을 준비하고, AP 네트워크를 설정한 뒤 실행합니다.
 
 ```bash
+cd seeq_py
 python3 seeq_final_fixed.py --model best_int8.tflite --classes classes.txt
 ```
 
