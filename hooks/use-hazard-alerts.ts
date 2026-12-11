@@ -1,6 +1,7 @@
 import { prepareHazardAudio, playWebHazardTone, cancelWebHazardTone } from '@/lib/web-hazard-audio';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { createAudioPlayer, setAudioModeAsync, type AudioPlayer } from 'expo-audio';
+import { Asset } from 'expo-asset';
 import * as ExpoSpeech from 'expo-speech';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState, Platform } from 'react-native';
@@ -104,7 +105,15 @@ export function useHazardAlerts(options: { allowed: boolean; onResumeGuidance: (
           const source = signal.event === 'LEVEL1'
             ? require('../assets/sounds/hazard-level1.wav')
             : require('../assets/sounds/hazard-short.wav');
-          const sound = createAudioPlayer(source, { updateInterval: 100 });
+          // Expo Go may serve bundled assets over Metro. Cache the WAV before
+          // starting the playback timeout so network loading cannot consume it.
+          const asset = Asset.fromModule(source);
+          await asset.downloadAsync();
+          if (!isCurrent()) return;
+          if (!asset.localUri) throw new Error('경고음 파일을 기기에 저장하지 못했습니다.');
+          const sound = createAudioPlayer({ uri: asset.localUri }, { updateInterval: 100 });
+          sound.volume = 1;
+          sound.muted = false;
           player.current = sound;
           await new Promise<void>((resolve, reject) => {
             const timeout = setTimeout(() => { cleanup(); reject(new Error('경고음 재생 시간이 초과되었습니다.')); }, 5000);
@@ -117,14 +126,19 @@ export function useHazardAlerts(options: { allowed: boolean; onResumeGuidance: (
               if (state.didJustFinish) { cleanup(); resolve(); }
             });
             toneWait.current = { timer: timeout, cancel: () => { listener.remove(); resolve(); } };
-            sound.play();
+          try { sound.play(); } catch (error) { cleanup(); reject(error); }
           });
           if (!isCurrent()) return;
           sound.remove();
           player.current = null;
           }
-        } catch {
-          if (isCurrent()) setError('경고음을 재생하지 못해 음성 안내로 대신합니다. 기기 음량을 확인해 주세요.');
+        } catch (error) {
+          if (!isCurrent()) return;
+          try { player.current?.pause(); player.current?.remove(); } catch { /* Already released. */ }
+          player.current = null;
+          const detail = error instanceof Error ? error.message : String(error);
+          console.warn('[hazard-audio] 경고음 재생 실패', signal.event, error);
+          setError(`경고음을 재생하지 못해 음성 안내로 대신합니다. ${detail}`);
           if (!isCurrent()) return;
           await speak(signal.isTest ? `테스트. ${signal.message}` : signal.message, isCurrent);
           return;

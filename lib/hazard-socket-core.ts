@@ -51,7 +51,28 @@ export function openHazardSocket(options: Options, dependencies?: Dependencies):
       };
       ws.onmessage = event => {
         if (disposed || failed) return;
-        const signal = parseHazardSignal(event.data);
+        const receivedAt = Date.now();
+        const signal = parseHazardSignal(event.data, receivedAt);
+        if (typeof __DEV__ !== 'undefined' && __DEV__) {
+          // Use the exact same clock sample as the parser for diagnostics.
+          try {
+            const data = JSON.parse(event.data);
+            const timestamp = data?.timestamp;
+            console.info('[hazard-receive]', {
+              raw: event.data,
+              accepted: !!signal,
+              event: data?.event,
+              timestamp,
+              timestampType: typeof timestamp,
+              parsedTimestamp: signal?.timestamp ?? null,
+              timestampMs: typeof timestamp === 'number' ? timestamp * 1000 : null,
+              phoneTimestampSeconds: receivedAt / 1000,
+              ageSeconds: typeof timestamp === 'number' ? (receivedAt - timestamp * 1000) / 1000 : null,
+            });
+          } catch {
+            console.info('[hazard-receive] JSON 해석 실패');
+          }
+        }
         if (!signal) {
           options.onError('지원하지 않거나 오래된 감지 데이터입니다. JSON 형식과 라즈베리파이 시간을 확인해 주세요.');
           return;
