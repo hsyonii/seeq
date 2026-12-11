@@ -31,7 +31,7 @@ SeeQ는 기존 보행 보조기기의 크기와 비용 부담을 줄이기 위�
 
 ## My Role — 황소연 (hsyonii)
 
-**팀 리더 · AI 모델 Fine-tuning · Python 위험도 판단 로직 · HW 제작 참여**
+**팀 리더 · AI 모델 Fine-tuning · Python 위험도 판단 로직 · HW 제작**
 
 - 보행 환경에 맞춘 YOLO 모델 Fine-tuning
 - 객체의 위치 및 시간에 따른 변화량을 활용한 위험도 분류 로직 구현
