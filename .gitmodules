@@ -1,6 +1,0 @@
-[submodule "seeq_py"]
-	path = seeq_py
-	url = https://github.com/hsyonii/seeq_py.git
-[submodule "seeq_app"]
-	path = seeq_app
-	url = https://github.com/hsyonii/seeq_app.git
